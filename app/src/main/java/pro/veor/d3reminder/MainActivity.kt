@@ -46,6 +46,9 @@ private val Ink=Color(0xFFF3F7FC)
 private val Muted=Color(0xFFB8CADA)
 private val Ice=Color(0xFFA8DBFF)
 private val Edge=Color(0xFF38546A)
+internal val Blue=Color(0xFF61B4FF)
+internal val ControlShape=RoundedCornerShape(12.dp)
+internal fun controlBorder(enabled:Boolean)=BorderStroke(1.dp,if(enabled) Blue else Blue.copy(alpha=.36f))
 private val Shape=RoundedCornerShape(22.dp)
 private val ru=Locale.forLanguageTag("ru")
 private val niceDate=DateTimeFormatter.ofPattern("d MMMM yyyy",ru)
@@ -81,7 +84,8 @@ class MainActivity : ComponentActivity() {
         target=(savedInstanceState?.getLong("pendingEntry",-1) ?: intent.getLongExtra("entry",-1)).takeIf{it>0}
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(primary=Ice,onPrimary=Night,background=Night,surface=Panel,onSurface=Ink,
-                onBackground=Ink,secondary=Ice,onSurfaceVariant=Muted,outline=Edge,surfaceVariant=Panel,surfaceTint=Color.Transparent,surfaceContainerHigh=Panel,surfaceContainer=Panel)) {
+                onBackground=Ink,secondary=Ice,secondaryContainer=Blue,onSecondaryContainer=Night,
+                onSurfaceVariant=Muted,outline=Blue,outlineVariant=Blue,surfaceVariant=Panel,surfaceTint=Color.Transparent,surfaceContainerHigh=Panel,surfaceContainer=Panel)) {
                 Home(engine,target,{target=null},::notifications,::alarms)
                 AlarmControls(this@MainActivity)
             }
@@ -100,8 +104,27 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
     var removeRevision by rememberSaveable { mutableStateOf<Long?>(null) }
     var removeToken by rememberSaveable { mutableStateOf<String?>(null) }
     val operations by engine.operations.collectAsState()
-    LaunchedEffect(target,s.loaded) { if(target!=null && s.loaded){ if(s.rows.any{it.id==target}) edit=target;consume() } }
-    val today=LocalDate.now()
+    var updates by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(target,s.loaded,edit,removing) {
+        if(target!=null && s.loaded) {
+            access=false
+            updates=false
+            // Defer opening another entry while the user is editing or confirming deletion.
+            if(removing==null && (edit==null || edit==target)) {
+                if(s.rows.any{it.id==target}) edit=target
+                consume()
+            }
+        }
+    }
+    if(updates) UpdateDialog { updates=false }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(s) {
+        while(true) {
+            today=LocalDate.now()
+            val midnight=today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant()
+            kotlinx.coroutines.delay(Duration.between(Instant.now(),midnight).toMillis().coerceAtLeast(1000L))
+        }
+    }
     val soon=s.rows.firstOrNull { !it.date.isBefore(today) }
     Scaffold(containerColor=Night,
         floatingActionButton={ExtendedFloatingActionButton(onClick={edit=0L},containerColor=Ice,contentColor=Night) { Text("+   Добавить срок",fontWeight=FontWeight.Bold) }}
@@ -110,6 +133,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
             item {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                     Text(stringResource(R.string.app_name),fontSize=31.sp,lineHeight=36.sp,fontWeight=FontWeight.Bold,color=Ink,modifier=Modifier.weight(1f))
+                    IconButton(onClick={updates=true},modifier=Modifier.semantics { contentDescription="Обновления" }) { Mark("update",Ice) }
                     IconButton(onClick={access=true},modifier=Modifier.semantics { contentDescription="Настройки уведомлений" }) { Mark("bell",Ice) }
                 }
             }
@@ -142,13 +166,14 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                         Column(Modifier.weight(1f)) {
                             Text(e.name,color=Ink,fontWeight=FontWeight.SemiBold)
                             Text("Срок: ${e.date.format(formatDate)}",color=Muted,fontSize=13.sp,lineHeight=18.sp)
+                            val localTrigger=Policy.trigger(e.date,ZoneId.systemDefault(),e.leadDays,e.minuteOfDay).atZone(ZoneId.systemDefault())
                             val text=when {
                                 e.outcome==Outcome.MISSED -> "Срок пропущен · без сигнала"
                                 e.outcome==Outcome.POSTED -> if(e.date<today) "Срок прошёл · уведомление отправлено" else "Уведомление отправлено"
                                 e.date<today -> "Срок прошёл · без сигнала"
                                 !s.notifications -> "Уведомления выключены"
                                 s.timing==Timing.UNKNOWN -> "Расписание не подтверждено"
-                                else -> "Напомнить: ${e.date.minusDays(e.leadDays.toLong()).format(formatDate)} · " + (if(s.exact) "" else "около ") + timeLabel(e.minuteOfDay)
+                                else -> "Напомнить: ${localTrigger.format(formatDate)} · " + (if(s.exact) "" else "около ") + timeLabel(localTrigger.hour*60+localTrigger.minute)
                             }
                             Text(text,color=Muted,fontSize=13.sp,lineHeight=18.sp)
                         }
@@ -163,7 +188,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                 !s.notifications -> "Разрешите уведомления в настройках телефона."
                 s.restricted -> "Телефон ограничивает работу приложения в фоне."
                 s.timing==Timing.UNKNOWN -> "Не удалось проверить расписание."
-                !s.exact -> "Без него придёт обычное уведомление."
+                !s.exact -> "Без разрешения на точное время придёт обычное уведомление с возможной задержкой."
                 else -> "Звонок до нажатия «Остановить», не дольше двух минут."
             },color=Muted)
             val ctx=LocalContext.current
@@ -180,7 +205,8 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                 Text("Проверка назначена",color=Ice)
                 TextButton(onClick={engine.cancelTest()}) { Text("Отменить проверку") }
             } else {
-                OutlinedButton(onClick={engine.test()},enabled=s.notifications) { Text("Проверка через минуту") }
+                OutlinedButton(onClick={engine.test()},enabled=s.notifications,modifier=Modifier.fillMaxWidth(),
+                    shape=ControlShape,border=controlBorder(s.notifications)) { Text("Проверка через минуту") }
                 if(s.probe?.status==ProbeStatus.POSTED) Text("Проверочное уведомление отправлено",color=Muted)
                 if(s.probe?.status==ProbeStatus.MISSED) Text("Проверка пропущена",color=Muted)
             }
@@ -190,7 +216,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
         val entry=s.rows.firstOrNull{it.id==token}
         if(token==0L || entry!=null) key(token) {
             Editor(entry,{edit=null},{ originalRevision -> entry?.let { removing=it.id;removeRevision=originalRevision;removeToken=java.util.UUID.randomUUID().toString() }},engine,operations)
-        } else if(s.loaded) {
+        } else if(s.loaded && removing!=token) {
             AlertDialog(onDismissRequest={edit=null},title={Text("Срок уже удалён")},confirmButton={TextButton(onClick={edit=null}){Text("Закрыть")}})
         }
     }
@@ -227,10 +253,10 @@ private fun Editor(entry:Entry?,close:()->Unit,remove:(Long)->Unit,engine:Engine
     val date=LocalDate.ofEpochDay(day); val valid=name.isNotBlank() && lead!=null && (!date.isBefore(LocalDate.now()) || (entry!=null && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute))
     AlertDialog(onDismissRequest={if(!saving) close()},title={Text(if(entry==null) "Новый срок" else "Изменить срок")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(value=name,onValueChange={if(it.length<=160) name=it},label={Text("Название")},placeholder={Text("Например, хостинг")},singleLine=true,enabled=!saving,
+            OutlinedTextField(shape=ControlShape,value=name,onValueChange={if(it.length<=160) name=it},label={Text("Название")},placeholder={Text("Например, хостинг")},singleLine=true,enabled=!saving,
                 modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Sentences))
-            OutlinedButton(onClick={picker=true},enabled=!saving,modifier=Modifier.fillMaxWidth()) { Text("Дата: ${date.format(niceDate)}") }
-            OutlinedButton(onClick={choosingTime=true},enabled=!saving,modifier=Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick={picker=true},enabled=!saving,modifier=Modifier.fillMaxWidth(),shape=ControlShape,border=controlBorder(!saving)) { Text("Дата: ${date.format(niceDate)}") }
+            OutlinedButton(onClick={choosingTime=true},enabled=!saving,modifier=Modifier.fillMaxWidth(),shape=ControlShape,border=controlBorder(!saving)) {
                 Mark("clock",Ice,18)
                 Spacer(Modifier.width(8.dp))
                 Text("Будильник в "+timeLabel(minute))
@@ -238,28 +264,29 @@ private fun Editor(entry:Entry?,close:()->Unit,remove:(Long)->Unit,engine:Engine
             Text("За сколько дней напомнить",fontWeight=FontWeight.Medium)
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 listOf(0,1,3,7).forEach { n ->
-                    FilterChip(selected=!custom && lead==n,onClick={previousPreset=n;custom=false;leadText=n.toString()},enabled=!saving,
+                    FilterChip(shape=ControlShape,border=controlBorder(!saving),selected=!custom && lead==n,onClick={previousPreset=n;custom=false;leadText=n.toString()},enabled=!saving,
                         label={Text(if(n==0) "В срок" else n.toString())},modifier=Modifier.semantics{contentDescription=if(n==0)"В день срока" else "За $n дн."})
                 }
             }
             TextButton(onClick={custom=!custom;if(!custom) leadText=previousPreset.toString()},enabled=!saving){Text(if(custom) "Использовать обычный выбор" else "Другое число дней")}
-            if(custom) OutlinedTextField(value=leadText,onValueChange={if(it.length<=3 && it.all(Char::isDigit)) leadText=it},
-                label={Text("Дней до срока (0–365)")},singleLine=true,enabled=!saving,isError=lead==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
-            val remind=lead?.let{Policy.trigger(date,ZoneId.systemDefault(),it,minute)}
+            if(custom) OutlinedTextField(shape=ControlShape,value=leadText,onValueChange={if(it.length<=3 && it.all(Char::isDigit)) leadText=it},
+                modifier=Modifier.fillMaxWidth(),label={Text("Дней до срока (0–365)")},singleLine=true,enabled=!saving,isError=lead==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            val zone=ZoneId.systemDefault()
+            val remind=lead?.let{Policy.trigger(date,zone,it,minute)}?.atZone(zone)
             Text(when {
-                lead==null -> "Введите число дней от 0 до 365."
+                lead==null || remind==null -> "Введите число дней от 0 до 365."
                 date<LocalDate.now() && (entry==null || Policy.changed(entry,date,lead,minute)) -> "Выберите сегодня или более позднюю дату."
                 entry?.outcome==Outcome.POSTED && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute -> "Для этой даты уведомление уже отправлено."
                 entry?.outcome==Outcome.MISSED && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute -> "Для прежнего срока сигнал пропущен. Выберите новую дату."
-                remind!=null && !Instant.now().isBefore(remind) -> "Выбранное время уже прошло. Напомним сразу после сохранения, если уведомления включены."
-                else -> "Напоминание: ${date.minusDays(lead.toLong()).format(niceDate)} в ${timeLabel(minute)}"
+                !Instant.now().isBefore(remind.toInstant()) -> "Выбранное время уже прошло. Напомним сразу после сохранения, если уведомления включены."
+                else -> "Напоминание: ${remind.format(niceDate)} в ${timeLabel(remind.hour*60+remind.minute)}"
             },color=Muted)
             if(valid && entry!=null && lead!=null && entry.outcome!=Outcome.PENDING && Policy.changed(entry,date,lead,minute)) Text("Сохраните изменения, чтобы напомнить ещё раз.",color=Muted)
             if(entry!=null && startRevision!=null) TextButton(onClick={ remove(startRevision) },enabled=!saving) { Text("Удалить срок",color=Color(0xFFFFB9AA)) }
             if(op==OperationState.FAILED) Text("Не удалось сохранить. Проверьте дату и повторите.",color=Color(0xFFFFB9AA))
             if(op==OperationState.STALE) Text("Срок уже изменён. Закройте и откройте его снова.",color=Color(0xFFFFB9AA))
         }
-    },confirmButton={Button(enabled=valid && !saving && op!=OperationState.STALE,onClick={
+    },confirmButton={Button(shape=ControlShape,enabled=valid && !saving && op!=OperationState.STALE,onClick={
         if(lead!=null) engine.save(token,entry?.id,startRevision,name,date,lead,minute)
     }) {Text(if(saving) "Сохранение…" else "Сохранить")}},dismissButton={TextButton(onClick=close,enabled=!saving){Text("Отмена")}})
     if(choosingTime) {
@@ -295,6 +322,7 @@ private fun Mark(kind:String,tint:Color,side:Int=24) {
         fun line(x:Int,y:Int,x2:Int,y2:Int)=drawLine(tint,p(x,y),p(x2,y2),2*u,StrokeCap.Round)
         val stroke=Stroke(width=2*u,cap=StrokeCap.Round)
         when(kind) {
+            "update" -> { line(12,3,12,15);line(7,10,12,15);line(12,15,17,10);line(4,17,4,21);line(4,21,20,21);line(20,21,20,17) }
             "clock" -> { drawCircle(tint,9*u,style=stroke);line(12,7,12,12);line(12,12,16,14) }
             "bell" -> {
                 drawArc(tint,180f,180f,false,p(6,4),Size(12*u,12*u),style=stroke)

@@ -124,7 +124,7 @@ class AlarmService : Service() {
         val show=PendingIntent.getActivity(this,0,Intent(this,AlarmActivity::class.java).setData(uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this,CONTROLS).setSmallIcon(R.drawable.ic_notice)
-            .setContentTitle("Звонит будильник").setContentText(session.title)
+            .setContentTitle("Звонит будильник").setContentText(if(session.tags.size>1) "Напоминания" else session.title)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_ALARM)
             .setContentIntent(show).setDeleteIntent(stop).setOnlyAlertOnce(true).setOngoing(true)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,R.drawable.ic_notice),"Остановить",stop).build())
