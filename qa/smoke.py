@@ -33,7 +33,9 @@ def find(label, enabled=False, limit=25):
                 if node.get("package") != PKG or (enabled and node.get("enabled") != "true"):
                     continue
                 values = (node.get("text"), node.get("content-desc"), node.get("class"))
-                if label in values or (label == "Добавить срок" and (values[0] or "").lstrip("+ ").strip() == label):
+                # Merged semantics on a clickable card can expose a whole row of labels.
+                exact_line = not enabled and any(label in (v or "").splitlines() for v in values[:2])
+                if label in values or exact_line or (label == "Добавить срок" and (values[0] or "").lstrip("+ ").strip() == label):
                     return node
         except (ET.ParseError, subprocess.CalledProcessError):
             pass
@@ -105,6 +107,21 @@ def run():
     launch()
     find("UpdateCheck")
     print("INSTALL_OVER_WITH_DATA_OK")
+    find("Голосовая команда")
+    capture("week", "Голосовая команда")
+    sent = shell("am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
+                 "--es", "android.intent.extra.TEXT", "'Shared завтра в 19:45'", "-p", PKG)
+    assert "Status: ok" in sent, sent
+    find("Из другого приложения")
+    tap("Проверить")
+    find("Новый срок")
+    find("Будильник в 19:45")
+    find("Shared")
+    tap("Сохранить")
+    find("Настройки уведомлений")
+    capture("tomorrow", "Завтра")
+    find("Shared")
+    print("SHARE_PREVIEW_AND_SAVE_OK")
     shell("cmd", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
     tap("Настройки уведомлений")
     find("Проверка через минуту", True)
@@ -131,7 +148,7 @@ def run():
     tap("Проверить обновления")
     find("Новых версий нет.", limit=45)
     tap("Закрыть")
-    find("UpdateCheck")
+    find("Shared")
     print("DIALOGS_AND_PUBLIC_OTA_OK")
 
 
