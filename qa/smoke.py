@@ -105,6 +105,21 @@ def run():
     launch()
     find("UpdateCheck")
     print("INSTALL_OVER_WITH_DATA_OK")
+    find("Голосовая команда")
+    capture("week", "Осталось · 7 дн.")
+    sent = shell("am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
+                 "--es", "android.intent.extra.TEXT", "'Shared завтра в 19:45'", "-p", PKG)
+    assert "Status: ok" in sent, sent
+    find("Из другого приложения")
+    tap("Проверить")
+    find("Новый срок")
+    find("Будильник в 19:45")
+    find("Shared")
+    tap("Сохранить")
+    find("Настройки уведомлений")
+    capture("tomorrow", "Завтра")
+    find("Shared")
+    print("SHARE_PREVIEW_AND_SAVE_OK")
     shell("cmd", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
     tap("Настройки уведомлений")
     find("Проверка через минуту", True)
@@ -131,7 +146,7 @@ def run():
     tap("Проверить обновления")
     find("Новых версий нет.", limit=45)
     tap("Закрыть")
-    find("UpdateCheck")
+    find("Shared")
     print("DIALOGS_AND_PUBLIC_OTA_OK")
 
 

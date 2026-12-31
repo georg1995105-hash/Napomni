@@ -1,7 +1,7 @@
 name: Напомни · проверка обновления
 on:
   push:
-    branches: [qa/release-101]
+    branches: [qa/quick-input-101]
 permissions:
   contents: read
 jobs:
@@ -19,12 +19,12 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1519996546 and .full_name=="georg1995105-hash/Napomni" and .owner.id==308118953 and .private==false and .visibility=="public"'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 8
+          fetch-depth: 20
           persist-credentials: false
       - name: Verify source and release marker
         run: |
           set -euo pipefail
-          source=b23862c995f0b88c7b2c566c2084f10c99c87024
+          source=7315e340bad8b2ee2a6f75dc8dece6a276c1cfdc
           test "$(git rev-parse HEAD^^)" = "$source"
           test "$(git diff --name-only HEAD^ HEAD)" = marker/napomni-101.json
           test "$(git diff --name-only "$source" HEAD^)" = $'.github/workflows/android.yml\nqa/smoke.py'
@@ -59,16 +59,22 @@ jobs:
           grep -Fx 'target=android-37.2' "$ANDROID_AVD_HOME/NapomniAPI37.ini"
           grep -Fx 'image.sysdir.1=system-images/android-37.2/google_apis/x86_64/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Create a disposable identity for this emulator only
+        run: |
+          set -euo pipefail
+          umask 077
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$RUNNER_TEMP/guest.p12" -storepass android -keypass android -alias guest -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Napomni emulator only"
+          test -s "$RUNNER_TEMP/guest.p12"
       - name: Build, lint and run focused unit checks
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/previous"
           git archive 7795171f4f23e2c130f006ea482647eb67f58db7 | tar -x -C "$RUNNER_TEMP/previous"
-          gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleDebug
-          cp "$RUNNER_TEMP/previous/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/old.apk"
+          gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -P 16 4 "$RUNNER_TEMP/previous/app/build/outputs/apk/release/app-release-unsigned.apk" "$RUNNER_TEMP/previous.apk"
           gradle --max-workers=2 :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
           gradle --stop
-      - name: Verify package and sign the emulator copy with its disposable debug key
+      - name: Verify package and sign both emulator copies with the same temporary key
         run: |
           set -euo pipefail
           bt="$ANDROID_HOME/build-tools/36.0.0"
@@ -82,13 +88,20 @@ jobs:
           grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
           test "$(stat -c %s Napomni.apk)" -le 10485760
           sha256sum Napomni.apk
-          test -f "$HOME/.android/debug.keystore"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --v4-signing-enabled false --out new.apk Napomni.apk
+          "$bt/aapt" dump badging previous.apk > previous.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='1' versionName='1.0.0'" previous.txt
+          function sign_emulator_apk {
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/guest.p12" --ks-pass pass:android --key-pass pass:android --ks-key-alias guest --v4-signing-enabled false --out "$2" "$1"
+          }
+          sign_emulator_apk previous.apk old.apk
+          sign_emulator_apk Napomni.apk new.apk
+          rm "$RUNNER_TEMP/guest.p12"
           for apk in old.apk new.apk; do
             "$bt/apksigner" verify --print-certs "$apk" | grep 'Signer #1 certificate SHA-256 digest:' > "$apk.cert"
             sha256sum "$apk"
           done
           cmp old.apk.cert new.apk.cert
+          if grep -F '6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' new.apk.cert; then exit 1; fi
       - name: Verify upgrade, saved reminder, alarm, dialogs and update check
         run: |
           set -euo pipefail
