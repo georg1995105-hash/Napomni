@@ -91,7 +91,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); engine.refresh() }
+    override fun onResume() { super.onResume(); AlarmService.mainVisible=true; engine.refresh() }
+    override fun onPause() { AlarmService.mainVisible=false; super.onPause() }
     override fun onSaveInstanceState(outState:Bundle) { outState.putLong("pendingEntry",target?:-1);super.onSaveInstanceState(outState) }
 }
 
@@ -189,7 +190,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                 s.restricted -> "Телефон ограничивает работу приложения в фоне."
                 s.timing==Timing.UNKNOWN -> "Не удалось проверить расписание."
                 !s.exact -> "Без разрешения на точное время придёт обычное уведомление с возможной задержкой."
-                else -> "Звонок до нажатия «Остановить», не дольше двух минут."
+                else -> "Звонок до нажатия «Остановить» или до истечения двух минут с последнего сигнала."
             },color=Muted)
             val ctx=LocalContext.current
             val volume=ctx.getSystemService(android.media.AudioManager::class.java).getStreamVolume(android.media.AudioManager.STREAM_ALARM)

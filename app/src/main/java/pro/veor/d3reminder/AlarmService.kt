@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 
 private const val CONTROLS="alarm_controls_v1"
+private const val IN_APP_CONTROLS="alarm_controls_in_app"
 private const val STOP="pro.veor.d3reminder.STOP"
 private const val ACTIVE_ID=21
 private const val RING_MS=120_000L
@@ -47,6 +48,8 @@ internal fun Context.canShowAlarm():Boolean =
 // Only the app can start playback. A stale action cannot stop a later alarm.
 class AlarmService : Service() {
     companion object {
+        // Read and written only on the main thread.
+        internal var mainVisible=false
         // If Android denies a background playback request, re-alert the same
         // reminder once via its original channel. Never resurrect a dismissed item.
         @SuppressLint("MissingPermission")
@@ -106,16 +109,20 @@ class AlarmService : Service() {
         try {
             ringing.value=session
             startForeground(ACTIVE_ID,control(session))
-            if(old==null) {
+            if(old==null || tags.any { it !in old.tags }) {
+                main.removeCallbacks(expire)
                 main.postDelayed(expire,RING_MS)
-                play()
             }
+            if(old==null) play()
         } catch (_:Exception) { failed() }
         return START_NOT_STICKY
     }
     private fun control(session:Session):Notification {
         val nm=getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CONTROLS,"Звонок будильника",NotificationManager.IMPORTANCE_HIGH).apply {
+        val inApp=mainVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val channel=if(inApp) IN_APP_CONTROLS else CONTROLS
+        val importance=if(inApp) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
+        nm.createNotificationChannel(NotificationChannel(channel,if(inApp) "Остановка в приложении" else "Звонок будильника",importance).apply {
             setSound(null,null)
             lockscreenVisibility=Notification.VISIBILITY_PRIVATE
         })
@@ -123,12 +130,12 @@ class AlarmService : Service() {
         val stop=PendingIntent.getService(this,0,Intent(this,AlarmService::class.java).setAction(STOP).setData(uri),PendingIntent.FLAG_IMMUTABLE)
         val show=PendingIntent.getActivity(this,0,Intent(this,AlarmActivity::class.java).setData(uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this,CONTROLS).setSmallIcon(R.drawable.ic_notice)
+        return Notification.Builder(this,channel).setSmallIcon(R.drawable.ic_notice)
             .setContentTitle("Звонит будильник").setContentText(if(session.tags.size>1) "Напоминания" else session.title)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_ALARM)
             .setContentIntent(show).setDeleteIntent(stop).setOnlyAlertOnce(true).setOngoing(true)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,R.drawable.ic_notice),"Остановить",stop).build())
-            .apply { if(canShowAlarm())setFullScreenIntent(show,true) }.build()
+            .apply { if(!inApp && canShowAlarm())setFullScreenIntent(show,true) }.build()
     }
     private fun failed() {
         ringing.value?.let { fallback(applicationContext,it.tags) }
