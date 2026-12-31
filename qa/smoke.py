@@ -1,0 +1,129 @@
+"""One disposable Android emulator with synthetic data only."""
+import base64
+import hashlib
+import pathlib
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+PKG = "pro.veor.d3reminder"
+
+
+def adb(*args, binary=False):
+    return subprocess.check_output(["adb", "-s", "emulator-5584", *map(str, args)],
+                                   timeout=60, text=not binary)
+
+
+def shell(*args):
+    return adb("shell", *args).strip()
+
+
+def screen():
+    shell("uiautomator", "dump", "/data/local/tmp/window.xml")
+    return ET.fromstring(shell("cat", "/data/local/tmp/window.xml"))
+
+
+def find(label, enabled=False, limit=25):
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            root = screen()
+            for node in root.iter("node"):
+                if node.get("package") != PKG or (enabled and node.get("enabled") != "true"):
+                    continue
+                if label in (node.get("text"), node.get("content-desc"), node.get("class")):
+                    return node
+        except (ET.ParseError, subprocess.CalledProcessError):
+            pass
+        time.sleep(.35)
+    raise AssertionError("Missing UI element: " + label)
+
+
+def tap(label):
+    x, y, right, bottom = map(int, re.findall(r"\d+", find(label, True).get("bounds")))
+    shell("input", "tap", (x + right) // 2, (y + bottom) // 2)
+
+
+def capture(name, label):
+    find(label)
+    assert any(PKG in line and "mCurrentFocus=" in line for line in shell("dumpsys", "window").splitlines())
+    png = adb("exec-out", "screencap", "-p", binary=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    print("SCREEN", name, len(png), hashlib.sha256(png).hexdigest())
+    data = base64.b64encode(png).decode()
+    for pos in range(0, len(data), 6000):
+        print("PNG", name, pos, data[pos:pos + 6000])
+
+
+def launch():
+    assert "Status: ok" in shell("am", "start", "-W", "-n", PKG + "/.MainActivity")
+    find("Настройки уведомлений")
+
+
+def run():
+    assert shell("getprop", "ro.kernel.qemu") == "1" or shell("getprop", "ro.boot.qemu") == "1"
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+    shell("svc", "power", "stayon", "true")
+    for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        shell("settings", "put", "global", key, "0")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
+    assert "Success" in adb("install", "-t", "old.apk")
+    shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+    shell("cmd", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
+    launch()
+    tap("Добавить срок")
+    tap("android.widget.EditText")
+    shell("input", "text", "UpdateCheck")
+    find("UpdateCheck")
+    if "mInputShown=true" in shell("dumpsys", "input_method"):
+        shell("input", "keyevent", "KEYCODE_BACK")
+    tap("Сохранить")
+    find("Настройки уведомлений")
+    find("UpdateCheck")
+    assert "UpdateCheck" in ET.tostring(screen(), encoding="unicode")
+    shell("am", "force-stop", PKG)
+    assert "Success" in adb("install", "-r", "-t", "new.apk")
+    assert "versionCode=2 " in shell("dumpsys", "package", PKG)
+    installed = shell("pm", "path", PKG).removeprefix("package:")
+    assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
+    launch()
+    find("UpdateCheck")
+    print("INSTALL_OVER_WITH_DATA_OK")
+    shell("cmd", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
+    tap("Настройки уведомлений")
+    find("Проверка через минуту", True)
+    capture("alarm", "Будильник")
+    tap("Проверка через минуту")
+    find("Проверка назначена")
+    find("Остановить", True, limit=105)
+    capture("ringing", "Остановить")
+    tap("Остановить")
+    find("Проверка через минуту")
+    tap("Закрыть")
+    tap("Добавить срок")
+    find("Новый срок")
+    capture("editor", "За 3 дн.")
+    tap("За 7 дн.")
+    capture("seven", "За 7 дн.")
+    tap("Другое число дней")
+    find("Использовать обычный выбор")
+    tap("Использовать обычный выбор")
+    tap("Отмена")
+    tap("Обновления")
+    capture("updates", "Проверить обновления")
+    tap("Проверить обновления")
+    find("Новых версий нет.", limit=45)
+    tap("Закрыть")
+    find("UpdateCheck")
+    print("DIALOGS_AND_PUBLIC_OTA_OK")
+
+
+try:
+    run()
+except Exception:
+    try:
+        print(ET.tostring(screen(), encoding="unicode")[:16000])
+    finally:
+        raise
