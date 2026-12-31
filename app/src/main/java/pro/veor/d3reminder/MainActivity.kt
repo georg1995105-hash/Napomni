@@ -58,6 +58,7 @@ private val monthShort=DateTimeFormatter.ofPattern("MMM",ru)
 class MainActivity : ComponentActivity() {
     private val engine by lazy { Engine.get(this) }
     private var target by mutableStateOf<Long?>(null)
+    private var incoming by mutableStateOf<String?>(null)
     private val requestNotifications=registerForActivityResult(ActivityResultContracts.RequestPermission()) { engine.refresh() }
     private fun settings(intent: Intent) {
         try { startActivity(intent) }
@@ -78,26 +79,34 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun alarms() { if(Build.VERSION.SDK_INT>=31) settings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))) }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); target=intent.getLongExtra("entry",-1).takeIf { it>0 } }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if(intent.action==Intent.ACTION_SEND) incoming=intent.sharedText()
+        else target=intent.getLongExtra("entry",-1).takeIf { it>0 }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
-        target=(savedInstanceState?.getLong("pendingEntry",-1) ?: intent.getLongExtra("entry",-1)).takeIf{it>0}
+        incoming=if(savedInstanceState==null) intent.sharedText() else savedInstanceState.getString("incoming")
+        target=(savedInstanceState?.getLong("pendingEntry",-1) ?:
+            if(intent.action==Intent.ACTION_SEND) -1L else intent.getLongExtra("entry",-1)).takeIf{it>0}
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(primary=Ice,onPrimary=Night,background=Night,surface=Panel,onSurface=Ink,
                 onBackground=Ink,secondary=Ice,secondaryContainer=Blue,onSecondaryContainer=Night,
                 onSurfaceVariant=Muted,outline=Blue,outlineVariant=Blue,surfaceVariant=Panel,surfaceTint=Color.Transparent,surfaceContainerHigh=Panel,surfaceContainer=Panel)) {
-                Home(engine,target,{target=null},::notifications,::alarms)
+                Home(engine,target,{target=null},::notifications,::alarms,incoming,{incoming=null})
                 AlarmControls(this@MainActivity)
             }
         }
     }
     override fun onResume() { super.onResume(); AlarmService.mainVisible=true; engine.refresh() }
     override fun onPause() { AlarmService.mainVisible=false; super.onPause() }
-    override fun onSaveInstanceState(outState:Bundle) { outState.putLong("pendingEntry",target?:-1);super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState:Bundle) { outState.putString("incoming",incoming);outState.putLong("pendingEntry",target?:-1);super.onSaveInstanceState(outState) }
 }
 
 @Composable
-private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->Unit,alarms:()->Unit) {
+private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->Unit,alarms:()->Unit,
+                 incoming:String?,received:()->Unit) {
     val s by engine.screen.collectAsState()
     var edit by rememberSaveable { mutableStateOf<Long?>(null) } // zero = new
     var access by rememberSaveable { mutableStateOf(false) }
@@ -106,13 +115,31 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
     var removeToken by rememberSaveable { mutableStateOf<String?>(null) }
     val operations by engine.operations.collectAsState()
     var updates by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(target,s.loaded,edit,removing) {
-        if(target!=null && s.loaded) {
+    var command by rememberSaveable { mutableStateOf(false) }
+    var shared by rememberSaveable { mutableStateOf<String?>(null) }
+    var draft by rememberSaveable { mutableStateOf<Bundle?>(null) }
+    LaunchedEffect(incoming,s.loaded,command,edit,removing,target) {
+        if(incoming!=null && s.loaded && !command && edit==null && removing==null && target==null) {
+            access=false
+            updates=false
+            shared=incoming
+            command=true
+            received()
+        }
+    }
+    if(command) CommandDialog(shared,s.rows,{command=false;shared=null}) { id,seed ->
+        draft=seed
+        edit=id
+        command=false
+        shared=null
+    }
+    LaunchedEffect(target,s.loaded,edit,removing,command) {
+        if(target!=null && s.loaded && !command) {
             access=false
             updates=false
             // Defer opening another entry while the user is editing or confirming deletion.
             if(removing==null && (edit==null || edit==target)) {
-                if(s.rows.any{it.id==target}) edit=target
+                if(edit==null && s.rows.any{it.id==target}) {draft=null;edit=target}
                 consume()
             }
         }
@@ -130,7 +157,11 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
     Scaffold(containerColor=Night,
         floatingActionButton={
             AlarmAction(LocalContext.current) {
-                ExtendedFloatingActionButton(onClick={edit=0L},containerColor=Ice,contentColor=Night) { Text("+   Добавить срок",fontWeight=FontWeight.Bold) }
+                Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    FloatingActionButton(onClick={shared=null;command=true},containerColor=Panel,contentColor=Ice,
+                        modifier=Modifier.semantics { contentDescription="Голосовая команда" }) { Mark("mic",Ice) }
+                    ExtendedFloatingActionButton(onClick={draft=null;edit=0L},containerColor=Ice,contentColor=Night) { Text("+   Добавить срок",fontWeight=FontWeight.Bold) }
+                }
             }
         }
     ) { padding ->
@@ -154,15 +185,16 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
             }
             if(s.loaded) item {
                 val frame=Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF274861),Color(0xFF172E43))),Shape).border(1.dp,Edge,Shape)
-                Column((if(soon!=null) frame.clickable(onClickLabel="Изменить ближайший срок") {edit=soon.id} else frame).padding(22.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                Column((if(soon!=null) frame.clickable(onClickLabel="Изменить ближайший срок") {draft=null;edit=soon.id} else frame).padding(22.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text(when { soon!=null -> "БЛИЖАЙШИЙ СРОК"; s.rows.isEmpty() -> "НАПОМИНАНИЯ"; else -> "ПРОШЕДШИЕ СРОКИ" },color=Ice,fontSize=12.sp,letterSpacing=1.5.sp,fontWeight=FontWeight.Bold)
                     Text(soon?.name ?: if(s.rows.isEmpty()) "Что не забыть?" else "Все сроки прошли",fontSize=26.sp,lineHeight=30.sp,fontWeight=FontWeight.SemiBold,color=Ink)
+                    if(soon!=null) DeadlineBadge(soon.date,today)
                     Text(soon?.date?.format(niceDate) ?: if(s.rows.isEmpty()) "Укажите название и дату. Выберите, за сколько дней напомнить." else "Откройте запись, чтобы продлить срок.",color=Muted)
                 }
             }
             if(s.rows.isNotEmpty()) item { Text("Все сроки · ${s.rows.size}",color=Muted,modifier=Modifier.padding(top=6.dp),fontWeight=FontWeight.Medium) }
             items(s.rows,key={it.id}) { e ->
-                Surface(onClick={edit=e.id},shape=Shape,color=Panel,border=BorderStroke(1.dp,Edge.copy(alpha=.65f))) {
+                Surface(onClick={draft=null;edit=e.id},shape=Shape,color=Panel,border=BorderStroke(1.dp,Edge.copy(alpha=.65f))) {
                     Row(Modifier.fillMaxWidth().padding(14.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.widthIn(min=45.dp),horizontalAlignment=Alignment.CenterHorizontally){
                             Text(e.date.format(dayNumber),fontSize=24.sp,fontWeight=FontWeight.Bold,color=Ice)
@@ -170,6 +202,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                         }
                         Column(Modifier.weight(1f)) {
                             Text(e.name,color=Ink,fontWeight=FontWeight.SemiBold)
+                            DeadlineBadge(e.date,today)
                             Text("Срок: ${e.date.format(formatDate)}",color=Muted,fontSize=13.sp,lineHeight=18.sp)
                             val localTrigger=Policy.trigger(e.date,ZoneId.systemDefault(),e.leadDays,e.minuteOfDay).atZone(ZoneId.systemDefault())
                             val text=when {
@@ -220,7 +253,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
     edit?.let { token ->
         val entry=s.rows.firstOrNull{it.id==token}
         if(token==0L || entry!=null) key(token) {
-            Editor(entry,{edit=null},{ originalRevision -> entry?.let { removing=it.id;removeRevision=originalRevision;removeToken=java.util.UUID.randomUUID().toString() }},engine,operations)
+            Editor(entry,draft,{edit=null;draft=null},{ originalRevision -> entry?.let { removing=it.id;removeRevision=originalRevision;removeToken=java.util.UUID.randomUUID().toString() }},engine,operations)
         } else if(s.loaded && removing!=token) {
             AlertDialog(onDismissRequest={edit=null},title={Text("Срок уже удалён")},confirmButton={TextButton(onClick={edit=null}){Text("Закрыть")}})
         }
@@ -229,7 +262,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
         val token=removeToken
         val rev=removeRevision
         val status=token?.let{operations[it]}
-        LaunchedEffect(status) { if(status==OperationState.SAVED) {removing=null;edit=null;removeToken=null} }
+        LaunchedEffect(status) { if(status==OperationState.SAVED) {removing=null;edit=null;draft=null;removeToken=null} }
         AlertDialog(onDismissRequest={if(status!=OperationState.RUNNING) removing=null},title={Text("Удалить срок?")},
             text={Text(when(status) { OperationState.FAILED -> "Не удалось удалить. Повторите."; OperationState.STALE -> "Срок изменился. Откройте его заново."; else -> "Уведомление для «${s.rows.firstOrNull{it.id==id}?.name.orEmpty()}» будет отменено." })},
             confirmButton={TextButton(enabled=token!=null && rev!=null && status!=OperationState.RUNNING && status!=OperationState.STALE,onClick={if(token!=null && rev!=null) engine.remove(token,id,rev)}){Text(if(status==OperationState.RUNNING) "Удаление…" else "Удалить",color=Color(0xFFFFB9AA))}},
@@ -238,29 +271,31 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
 }
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable
-private fun Editor(entry:Entry?,close:()->Unit,remove:(Long)->Unit,engine:Engine,operations:Map<String,OperationState>) {
-    var name by rememberSaveable { mutableStateOf(entry?.name ?: "") }
-    var day by rememberSaveable { mutableLongStateOf((entry?.date ?: LocalDate.now().plusDays(7)).toEpochDay()) }
-    var minute by rememberSaveable { mutableIntStateOf(entry?.minuteOfDay ?: Policy.DEFAULT_MINUTE) }
+private fun Editor(entry:Entry?,draft:Bundle?,close:()->Unit,remove:(Long)->Unit,engine:Engine,operations:Map<String,OperationState>) {
+    var name by rememberSaveable { mutableStateOf(draft?.getString("title") ?: entry?.name ?: "") }
+    var day by rememberSaveable { mutableLongStateOf(draft?.takeIf{it.containsKey("day")}?.getLong("day") ?: (entry?.date ?: LocalDate.now().plusDays(7)).toEpochDay()) }
+    var minute by rememberSaveable { mutableIntStateOf(draft?.getInt("minute") ?: entry?.minuteOfDay ?: Policy.DEFAULT_MINUTE) }
     var choosingTime by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf(false) }
-    var custom by rememberSaveable { mutableStateOf((entry?.leadDays ?: Policy.DEFAULT_LEAD) !in listOf(0,1,3,7)) }
-    var leadText by rememberSaveable { mutableStateOf((entry?.leadDays ?: Policy.DEFAULT_LEAD).toString()) }
+    var dated by rememberSaveable { mutableStateOf(draft==null || draft.containsKey("day")) }
+    val startLead=draft?.getInt("lead") ?: entry?.leadDays ?: Policy.DEFAULT_LEAD
+    var custom by rememberSaveable { mutableStateOf(startLead !in listOf(0,1,3,7)) }
+    var leadText by rememberSaveable { mutableStateOf(startLead.toString()) }
     var previousPreset by rememberSaveable { mutableIntStateOf(if(custom) Policy.DEFAULT_LEAD else leadText.toIntOrNull() ?: Policy.DEFAULT_LEAD) }
     val lead=leadText.toIntOrNull()?.takeIf{it in 0..Policy.MAX_LEAD}
     val token=rememberSaveable { java.util.UUID.randomUUID().toString() }
     // rememberSaveable's value must be non-null; revision zero is reserved for a new draft.
-    val savedRevision: Long=rememberSaveable { entry?.revision ?: 0L }
+    val savedRevision: Long=rememberSaveable { draft?.getLong("revision") ?: entry?.revision ?: 0L }
     val startRevision: Long?=savedRevision.takeIf { it>0L }
     val op=operations[token]
     val saving=op==OperationState.RUNNING
     LaunchedEffect(op) { if(op==OperationState.SAVED) close() }
-    val date=LocalDate.ofEpochDay(day); val valid=name.isNotBlank() && lead!=null && (!date.isBefore(LocalDate.now()) || (entry!=null && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute))
+    val date=LocalDate.ofEpochDay(day); val valid=dated && name.isNotBlank() && lead!=null && (!date.isBefore(LocalDate.now()) || (entry!=null && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute))
     AlertDialog(onDismissRequest={if(!saving) close()},title={Text(if(entry==null) "Новый срок" else "Изменить срок")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(shape=ControlShape,value=name,onValueChange={if(it.length<=160) name=it},label={Text("Название")},placeholder={Text("Например, хостинг")},singleLine=true,enabled=!saving,
                 modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Sentences))
-            OutlinedButton(onClick={picker=true},enabled=!saving,modifier=Modifier.fillMaxWidth(),shape=ControlShape,border=controlBorder(!saving)) { Text("Дата: ${date.format(niceDate)}") }
+            OutlinedButton(onClick={picker=true},enabled=!saving,modifier=Modifier.fillMaxWidth(),shape=ControlShape,border=controlBorder(!saving)) { Text(if(dated) "Дата: ${date.format(niceDate)}" else "Выбрать дату") }
             OutlinedButton(onClick={choosingTime=true},enabled=!saving,modifier=Modifier.fillMaxWidth(),shape=ControlShape,border=controlBorder(!saving)) {
                 Mark("clock",Ice,18)
                 Spacer(Modifier.width(8.dp))
@@ -279,6 +314,7 @@ private fun Editor(entry:Entry?,close:()->Unit,remove:(Long)->Unit,engine:Engine
             val zone=ZoneId.systemDefault()
             val remind=lead?.let{Policy.trigger(date,zone,it,minute)}?.atZone(zone)
             Text(when {
+                !dated -> "Укажите дату срока."
                 lead==null || remind==null -> "Введите число дней от 0 до 365."
                 date<LocalDate.now() && (entry==null || Policy.changed(entry,date,lead,minute)) -> "Выберите сегодня или более позднюю дату."
                 entry?.outcome==Outcome.POSTED && entry.date==date && entry.leadDays==lead && entry.minuteOfDay==minute -> "Для этой даты уведомление уже отправлено."
@@ -312,12 +348,32 @@ private fun Editor(entry:Entry?,close:()->Unit,remove:(Long)->Unit,engine:Engine
                 override fun isSelectableDate(utcTimeMillis:Long)=!Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate().isBefore(LocalDate.now())
             }})
         DatePickerDialog(onDismissRequest={picker=false},confirmButton={TextButton(enabled=state.selectedDateMillis!=null,onClick={
-            state.selectedDateMillis?.let { day=Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() };picker=false
+            state.selectedDateMillis?.let { day=Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay();dated=true };picker=false
         }) {Text("Выбрать")}},dismissButton={TextButton(onClick={picker=false}){Text("Отмена")}}) { DatePicker(state=state) }
     }
 }
 
-private fun timeLabel(minutes:Int) = "%02d:%02d".format(Locale.ROOT,minutes/60,minutes%60)
+@Composable
+private fun DeadlineBadge(day:LocalDate,today:LocalDate) {
+    val days=day.toEpochDay()-today.toEpochDay()
+    val tint=when(urgency(days)) {
+        Urgency.DISTANT -> Blue
+        Urgency.WEEK -> Color(0xFFFFDA64)
+        Urgency.SOON -> Color(0xFFFFA457)
+        Urgency.DUE -> Color(0xFFFF808A)
+    }
+    val label=when {
+        days<0 -> "Просрочено · ${-days} дн."
+        days==0L -> "Сегодня"
+        days==1L -> "Завтра"
+        else -> "Осталось · $days дн."
+    }
+    Surface(color=tint.copy(alpha=.12f),shape=RoundedCornerShape(8.dp),modifier=Modifier.padding(vertical=4.dp)) {
+        Text(label,modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),color=tint,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold)
+    }
+}
+
+internal fun timeLabel(minutes:Int) = "%02d:%02d".format(Locale.ROOT,minutes/60,minutes%60)
 
 @Composable
 private fun Mark(kind:String,tint:Color,side:Int=24) {
@@ -328,6 +384,11 @@ private fun Mark(kind:String,tint:Color,side:Int=24) {
         val stroke=Stroke(width=2*u,cap=StrokeCap.Round)
         when(kind) {
             "update" -> { line(12,3,12,15);line(7,10,12,15);line(12,15,17,10);line(4,17,4,21);line(4,21,20,21);line(20,21,20,17) }
+            "mic" -> {
+                drawRoundRect(tint,p(9,2),Size(6*u,12*u),androidx.compose.ui.geometry.CornerRadius(3*u,3*u),style=stroke)
+                drawArc(tint,0f,180f,false,p(5,4),Size(14*u,14*u),style=stroke)
+                line(12,18,12,22);line(9,22,15,22)
+            }
             "clock" -> { drawCircle(tint,9*u,style=stroke);line(12,7,12,12);line(12,12,16,14) }
             "bell" -> {
                 drawArc(tint,180f,180f,false,p(6,4),Size(12*u,12*u),style=stroke)
