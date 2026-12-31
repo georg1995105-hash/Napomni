@@ -128,7 +128,11 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
     }
     val soon=s.rows.firstOrNull { !it.date.isBefore(today) }
     Scaffold(containerColor=Night,
-        floatingActionButton={ExtendedFloatingActionButton(onClick={edit=0L},containerColor=Ice,contentColor=Night) { Text("+   Добавить срок",fontWeight=FontWeight.Bold) }}
+        floatingActionButton={
+            AlarmAction(LocalContext.current) {
+                ExtendedFloatingActionButton(onClick={edit=0L},containerColor=Ice,contentColor=Night) { Text("+   Добавить срок",fontWeight=FontWeight.Bold) }
+            }
+        }
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=20.dp,end=20.dp,top=18.dp,bottom=100.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             item {

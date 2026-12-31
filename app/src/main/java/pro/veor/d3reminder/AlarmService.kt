@@ -30,15 +30,25 @@ private const val IN_APP_CONTROLS="alarm_controls_in_app"
 private const val STOP="pro.veor.d3reminder.STOP"
 private const val ACTIVE_ID=21
 private const val RING_MS=120_000L
-private data class Session(val token:String,val title:String,val tags:Set<String>)
+private data class Session(val token:String,val title:String,val tags:Set<String>,val startedInApp:Boolean)
 private val ringing=MutableStateFlow<Session?>(null)
 
 @Composable
 internal fun AlarmControls(ctx:Context) {
     val session by ringing.collectAsState()
-    session?.let { active ->
+    session?.takeIf { it.startedInApp }?.let { active ->
         AlertDialog(onDismissRequest={},title={Text("Будильник")},text={Text(active.title,maxLines=3)},
             confirmButton={Button(onClick={AlarmService.stop(ctx,active.token)}){Text("Остановить")}})
+    }
+}
+
+@Composable
+internal fun AlarmAction(ctx:Context,whenIdle:@Composable ()->Unit) {
+    val session by ringing.collectAsState()
+    val active=session
+    if(active==null || active.startedInApp) whenIdle()
+    else ExtendedFloatingActionButton(onClick={AlarmService.stop(ctx,active.token)}) {
+        Text("Остановить",fontWeight=FontWeight.Bold)
     }
 }
 
@@ -104,7 +114,8 @@ class AlarmService : Service() {
         }
         val tags=intent?.getStringArrayListExtra("tags").orEmpty()
         if(tags.isEmpty()) { if(old==null)stopSelf();return START_NOT_STICKY }
-        val session=if(old==null)Session(UUID.randomUUID().toString(),intent?.getStringExtra("title") ?: "Напоминание",tags.toSet())
+        val session=if(old==null)Session(UUID.randomUUID().toString(),intent?.getStringExtra("title") ?: "Напоминание",tags.toSet(),
+            mainVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked)
             else old.copy(title="Напоминания",tags=old.tags+tags)
         try {
             ringing.value=session
@@ -119,7 +130,7 @@ class AlarmService : Service() {
     }
     private fun control(session:Session):Notification {
         val nm=getSystemService(NotificationManager::class.java)
-        val inApp=mainVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val inApp=session.startedInApp && mainVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val channel=if(inApp) IN_APP_CONTROLS else CONTROLS
         val importance=if(inApp) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
         nm.createNotificationChannel(NotificationChannel(channel,if(inApp) "Остановка в приложении" else "Звонок будильника",importance).apply {
