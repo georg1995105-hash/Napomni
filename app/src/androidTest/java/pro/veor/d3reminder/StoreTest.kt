@@ -40,6 +40,37 @@ class StoreTest {
             if(::fixtureDir.isInitialized) check(fixtureDir.delete()) { "Isolated fixture directory not empty" }
         }
     }
+    @Test fun speechResultToConfirmedMove() {
+        val raw=android.content.Intent().putStringArrayListExtra(
+            android.speech.RecognizerIntent.EXTRA_RESULTS,arrayListOf("Оплатить сервер через неделю в 18:20 за два дня","", "Сервер"))
+        val options=speechChoices(raw)
+        assertEquals(2,options.size)
+        val fixed=LocalDate.now().atTime(10,30)
+        val add=Commands.parse(options.first(),false,fixed).draft(null)
+        assertTrue(store.list().isEmpty())
+        fun applyDraft(token:String,b:android.os.Bundle,id:Long?) {
+            val result=store.save(token,id,if(id==null) null else b.getLong("revision"),b.getString("title")!!,
+                LocalDate.ofEpochDay(b.getLong("day")),b.getInt("lead"),b.getInt("minute"))
+            assertEquals(Verdict.APPLIED,result.verdict)
+        }
+        applyDraft("voice-add",add,null)
+        val old=store.list().single()
+        assertEquals("Оплатить сервер",old.name)
+        assertEquals(fixed.toLocalDate().plusWeeks(1),old.date)
+        val cmd=Commands.parse("Перенеси оплату сервера ещё на две недели",false,fixed)
+        val moved=cmd.draft(cmd.candidates(store.list()).single())
+        assertEquals(old,store.list().single())
+        applyDraft("voice-move",moved,old.id)
+        val entry=store.list().single()
+        assertEquals(old.id,entry.id)
+        assertEquals(old.generation+1,entry.generation)
+        assertEquals(1100,entry.minuteOfDay)
+        assertEquals(2,entry.leadDays)
+        assertEquals(old.date.plusWeeks(2),entry.date)
+        assertEquals(listOf(old.notificationTag()),store.pendingCancellations())
+        assertEquals(Outcome.PENDING,entry.outcome)
+    }
+
     @Test fun createReplayDeleteAndStaleEdit(){
         val id=store.save("create",null,null,"Хостинг",date,3).id!!
         assertEquals(id,store.save("create",null,null,"Хостинг",date,3).id)

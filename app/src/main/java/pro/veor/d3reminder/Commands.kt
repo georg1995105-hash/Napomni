@@ -19,7 +19,8 @@ internal data class Command(
     val shift:Period?,
     val minute:Int?,
     val lead:Int?,
-    val problem:String?
+    val problem:String?,
+    val hourChoice:Boolean
 ) {
     fun target(row:Entry?):LocalDate? = when {
         shift!=null && row!=null -> runCatching { row.date.plus(shift) }.getOrNull()
@@ -31,8 +32,13 @@ internal data class Command(
         if(title.isBlank()) return rows
         fun terms(s:String)=Regex("[а-яёa-z0-9]+").findAll(s.lowercase().replace('ё','е'))
             .map { it.value }.filter { it !in setOf("по","для","у","в","и","за","на","из","мне","мой","мою") }.toList()
-        fun stem(s:String)=if(s.length<5) s else s.replace(Regex("(ами|ями|ого|ой|ом|ов|ей|[аыяиуео])$"),"")
-        val query=terms(title)
+        val ending=Regex("(ами|ями|ого|ой|ом|ов|ей|[аыяиуео])$")
+        fun stem(s:String)=when(s) {
+            "оплатить","оплата","оплату","оплаты","оплате" -> "оплат"
+            else -> if(s.length<5) s else s.replace(ending,"")
+        }
+        val query=terms(title).distinct()
+        if(query.isEmpty() || query.size>24) return rows.filter { it.name.equals(title,true) }
         return rows.filter { row ->
             val names=terms(row.name)
             query.all { word -> names.any { it==word || stem(it)==stem(word) } }
@@ -62,18 +68,27 @@ internal object Commands {
         u.startsWith("год") || u=="лет" -> Period.ofYears(n)
         else -> Period.ofDays(n)
     }
-    private val moveVerb=Regex("""^(?:пожалуйста,? )?(?:перенеси|перенести|перенос|сдвинь|отложи|продли|передвинь|измени дату|замени срок)(?: (?:напоминание|срок|дату))?\b[ ,]*""",RegexOption.IGNORE_CASE)
-    private val correction=Regex("""\b(?:нет|точнее|поправка|вернее|лучше)\b|,\s*а\s+""",RegexOption.IGNORE_CASE)
-    private val leadRule=Regex("""\b(?:напомн(?:и|ить) )?за (?:($num) )?(день|дня|дней|сутки|неделю|недели|недель)\b""",RegexOption.IGNORE_CASE)
-    private val relative=Regex("""\b(через|(?:ещ[её] )?на) (?:($num) )?($unit)\b""",RegexOption.IGNORE_CASE)
-    private val dayWord=Regex("""\b(?:на |к |до )?(сегодня|завтра|послезавтра)\b""",RegexOption.IGNORE_CASE)
-    private val weekday=Regex("""\b(?:(?:в|во|на|до|к) )?(?:следующ(?:ую|ий|ее) )?("""+weekdays.joinToString("|") + """)\b""",RegexOption.IGNORE_CASE)
+    private const val start="""(?<![\p{L}\p{N}_])"""
+    private const val end="""(?![\p{L}\p{N}_])"""
+    private val halfHour=Regex("""${start}через полчаса${end}""",RegexOption.IGNORE_CASE)
+    private val midday=Regex("""${start}(?:в |к )?(полдень|полночь)${end}""",RegexOption.IGNORE_CASE)
+    private val dotClock=Regex("""${start}(в|к) (\d{1,2})\.(\d{2})(?!\.\d)${end}""",RegexOption.IGNORE_CASE)
+    private val dayNames=ordinals + "тридцатого"
+    private val neutral=dayNames.associateBy { if(it.endsWith("ьего")) it.dropLast(3)+"е" else it.dropLast(3)+"ое" }
+    private val neutralDay=Regex("""${start}("""+neutral.keys.joinToString("|").replace("четвертое","четв[её]ртое")+
+        """) (?=(?:"""+months.joinToString("|")+""")${end})""",RegexOption.IGNORE_CASE)
+    private val moveVerb=Regex("""^(?:пожалуйста,? )?(?:перенеси|перенести|перенос|сдвинь|отложи|продли|передвинь|измени дату|замени срок)(?: (?:напоминание|срок|дату))?${end}[ ,]*""",RegexOption.IGNORE_CASE)
+    private val correction=Regex("""${start}(?:нет|точнее|поправка|вернее|лучше)${end}|,\s*а\s+""",RegexOption.IGNORE_CASE)
+    private val leadRule=Regex("""${start}(?:напомн(?:и|ить) )?за (?:($num) )?(день|дня|дней|сутки|неделю|недели|недель)${end}""",RegexOption.IGNORE_CASE)
+    private val relative=Regex("""${start}(через|(?:ещ[её] )?на) (?:($num) )?($unit)${end}""",RegexOption.IGNORE_CASE)
+    private val dayWord=Regex("""${start}(?:на |к |до )?(сегодня|завтра|послезавтра)${end}""",RegexOption.IGNORE_CASE)
+    private val weekday=Regex("""${start}(?:(?:в|во|на|до|к) )?(?:следующ(?:ую|ий|ее) )?("""+weekdays.joinToString("|") + """)${end}""",RegexOption.IGNORE_CASE)
     private val numericDate=Regex("""(?<![\d./])(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})(?:[./](\d{4}|\d{2}))?)(?![./]\d|\d)""")
-    private val spokenDate=Regex("""\b(\d{1,2}(?:-?го)?|(?:двадцать |тридцать )?(?:"""+
-        ordinals.joinToString("|")+"""|тридцатого)) ("""+months.joinToString("|")+""")(?: (\d{4})(?: года)?)?\b""",RegexOption.IGNORE_CASE)
-    private val clock=Regex("""\b(?:(?:в|к|на) )?(\d{1,2}):(\d{2})(?: (утра|вечера|дня|ночи))?\b""",RegexOption.IGNORE_CASE)
-    private val spokenTime=Regex("""\b(?:в|к) ($num)(?: (?:часа|часов|час))?(?: ($num)(?: (?:минуты|минуту|минут))?)?(?: (утра|вечера|дня|ночи))?\b""",RegexOption.IGNORE_CASE)
-    private val after=Regex("""\bчерез (?:($num) )?(час|часа|часов|минуту|минуты|минут)\b""",RegexOption.IGNORE_CASE)
+    private val spokenDate=Regex("""${start}(\d{1,2}(?:-?го)?|(?:двадцать |тридцать )?(?:"""+
+        ordinals.joinToString("|").replace("четвертого","четв[её]ртого")+"""|тридцатого)) ("""+months.joinToString("|")+""")(?: (\d{4})(?: года)?)?${end}""",RegexOption.IGNORE_CASE)
+    private val clock=Regex("""${start}(?:(?:в|к|на) )?(\d{1,2}):(\d{2})(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
+    private val spokenTime=Regex("""${start}(?:в|к) ($num)(?: (?:часа|часов|час))?(?: ($num)(?: (?:минуты|минуту|минут))?)?(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
+    private val after=Regex("""${start}через (?:($num) )?(час|часа|часов|минуту|минуты|минут)${end}""",RegexOption.IGNORE_CASE)
     private val spaces=Regex("""\s+""")
 
     fun parse(input:String,shared:Boolean,now:LocalDateTime=LocalDateTime.now()):Command {
@@ -81,19 +96,23 @@ internal object Commands {
         var text=input.take(4096).replace(spaces," ").trim()
         val move=!shared && moveVerb.containsMatchIn(text)
         if(move) text=text.replaceFirst(moveVerb,"")
-        text=text.replaceFirst(Regex("""^(?:напомни(?: мне)?|добавь(?: срок| напоминание)?|создай напоминание)\b[ ,:]*""",RegexOption.IGNORE_CASE),"")
+        text=text.replaceFirst(Regex("""^(?:напомни(?: мне)?|добавь(?: срок| напоминание)?|создай напоминание)${end}[ ,:]*""",RegexOption.IGNORE_CASE),"")
         val correct=!shared && correction.containsMatchIn(text)
         var problem:String?=null
         var date:LocalDate?=null
         var shift:Period?=null
         var minute:Int?=null
+        var hourChoice=false
         var lead:Int?=null
+        var foundDate=false
+        var foundTime=false
+        var foundLead=false
         fun issue(s:String) { if(problem==null) problem=s }
         fun setDay(d:LocalDate?,delta:Period?=null) {
             if(d==null && delta==null) { issue("Такой даты нет. Исправьте число или месяц.");return }
-            if((date!=null || shift!=null) && !correct && (d!=date || delta!=shift))
+            if(foundDate && (d!=date || delta!=shift))
                 issue("Нашёл несколько дат. Оставьте одну дату срока.")
-            date=d;shift=delta
+            date=d;shift=delta;foundDate=true
         }
         fun calendar(day:Int,month:Int,year:Int?) {
             val result=runCatching {
@@ -107,7 +126,7 @@ internal object Commands {
             }.getOrNull()
             setDay(result)
         }
-        fun time(h:Int,m:Int,suffix:String) {
+        fun time(h:Int,m:Int,suffix:String,spoken:Boolean=false) {
             val hour=when {
                 h>12 && suffix.isNotEmpty() -> 25
                 suffix in listOf("вечера","дня") && h<12 -> h+12
@@ -117,8 +136,9 @@ internal object Commands {
             if(hour !in 0..23 || m !in 0..59) issue("Проверьте время от 00:00 до 23:59.")
             else {
                 val value=hour*60+m
-                if(minute!=null && minute!=value && !correct) issue("Уточните, какое время оставить.")
-                minute=value
+                if(foundTime && minute!=value) issue("Уточните, какое время оставить.")
+                minute=value;foundTime=true
+                hourChoice=spoken && h in 1..11 && suffix.isEmpty()
             }
         }
         // Keep links intact. A URL may contain a date or colon-separated port.
@@ -133,11 +153,16 @@ internal object Commands {
         val parts=if(correct) correction.split(text,limit=6) else listOf(text)
         val remaining=mutableListOf<String>()
         for(part in parts) {
+            foundDate=false;foundTime=false;foundLead=false
             text=part.trim()
+                .replace(halfHour,"через 30 минут")
+                .replace(dotClock) { it.groupValues[1]+" "+it.groupValues[2]+":"+it.groupValues[3] }
+                .replace(neutralDay) { neutral.getValue(it.groupValues[1].lowercase().replace('ё','е'))+" " }
+            if(Regex("""(?i)\d +или +\d""").containsMatchIn(text)) issue("Уточните, какой вариант оставить.")
             extract(leadRule) { g ->
                 val n=period(if(g[1].isEmpty()) 1 else number(g[1]),g[2]).days
-                if(n>365 || (lead!=null && n!=lead && !correct)) issue("Уточните, за сколько дней напомнить (0–365).")
-                else lead=n
+                if(n>365 || (foundLead && n!=lead)) issue("Уточните, за сколько дней напомнить (0–365).")
+                else { lead=n;foundLead=true }
             }
             extract(after) { g ->
                 val n=if(g[1].isEmpty()) 1 else number(g[1])
@@ -164,12 +189,13 @@ internal object Commands {
                 }
                 calendar(day,months.indexOf(g[2])+1,g[3].toIntOrNull())
             }
+            extract(midday) { time(if(it[1]=="полдень") 12 else 0,0,"") }
             extract(clock) { time(it[1].toInt(),it[2].toInt(),it[3]) }
-            extract(spokenTime) { time(number(it[1]),if(it[2].isEmpty()) 0 else number(it[2]),it[3]) }
+            extract(spokenTime) { time(number(it[1]),if(it[2].isEmpty()) 0 else number(it[2]),it[3],spoken=true) }
             remaining+=text.trim(' ','.',',','!','?',':',';')
         }
         text=remaining.joinToString(" ").replace(spaces," ")
-        text=text.replace(Regex("""(?i)\bне\s*,?\s*а\b""")," ")
+        text=text.replace(Regex("""(?i)${start}не\s*,?\s*а${end}""")," ")
             .replace(spaces," ").trim(' ','.',',','!','?',':',';')
             .replace(Regex("""(?i)(?:^| )(?:на|до|к|в|за|не|ещё|еще)(?: (?:на|до|к|в|не))*$"""),"")
             .replace(Regex("""(?i)^(?:на|до|к|в) +"""),"").trim(' ','.',',',':')
@@ -178,6 +204,6 @@ internal object Commands {
         if((date?.year ?: today.year) !in 1900..2100) issue("Выберите год до 2100.")
         if(date?.isBefore(today)==true) issue("Эта дата уже прошла. Уточните год.")
         if(move && date==null && shift==null && minute==null) issue("На какую дату или на сколько дней перенести?")
-        return Command(text,move,date,shift,minute,lead,problem)
+        return Command(text,move,date,shift,minute,lead,problem,hourChoice)
     }
 }

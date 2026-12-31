@@ -69,13 +69,16 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,close:()->Unit,
     }
     LaunchedEffect(Unit) { if(firstLaunch) { firstLaunch=false;speak() } }
     val now=remember(phrase) { LocalDateTime.now() }
-    val cmd=remember(phrase,shared,now) { Commands.parse(phrase,shared!=null,now) }
+    var hour by rememberSaveable(phrase) { mutableStateOf<Int?>(null) }
+    val parsed=remember(phrase,shared,now) { Commands.parse(phrase,shared!=null,now) }
+    val cmd=if(parsed.hourChoice && hour!=null) parsed.copy(minute=hour) else parsed
     val matches=remember(cmd,rows) { if(cmd.move) cmd.candidates(rows) else emptyList() }
     val chosen=matches.singleOrNull() ?: matches.find { it.id==selected }
     val dest=cmd.target(chosen)
     val warning=when {
         phrase.isBlank() -> null
         cmd.problem!=null -> cmd.problem
+        cmd.hourChoice && hour==null -> "Какое время вы имели в виду?"
         cmd.move && matches.isEmpty() -> "Не нашёл срок. Уточните название или оставьте только команду переноса."
         cmd.move && chosen==null -> "Какой срок перенести?"
         dest!=null && (dest.year>2100 || dest<LocalDate.now()) -> "Уточните новую дату."
@@ -99,6 +102,15 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,close:()->Unit,
                 }
             }
             if(warning!=null) Text(warning,color=Color(0xFFFFC380))
+            if(parsed.hourChoice && parsed.minute!=null) {
+                val early=parsed.minute
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    listOf(early,early+720).forEach { value ->
+                        FilterChip(selected=hour==value,onClick={hour=value},label={Text(timeLabel(value))},
+                            shape=ControlShape,border=controlBorder(true))
+                    }
+                }
+            }
             if(cmd.move && matches.size>1) {
                 matches.take(12).forEach { row ->
                     OutlinedButton(onClick={selected=row.id},modifier=Modifier.fillMaxWidth(),
