@@ -1,7 +1,7 @@
 name: Напомни · проверка обновления
 on:
   push:
-    branches: [qa/voice-102]
+    branches: [qa/voice-102-d3-fixed]
 permissions:
   contents: read
 jobs:
@@ -24,10 +24,10 @@ jobs:
       - name: Verify source and release marker
         run: |
           set -euo pipefail
-          source=01e3a5d4ed52c7e2710f2ec0df146bf9cf810e7c
+          source=cb5afc969b9513eba1cdf448203f2d9439531894
           test "$(git rev-parse HEAD^^)" = "$source"
           test "$(git diff --name-only HEAD^ HEAD)" = marker/napomni-102.json
-          test "$(git diff --name-only "$source" HEAD^)" = $'.github/workflows/android.yml\nqa/smoke.py'
+          test "$(git diff --name-only "$source" HEAD^)" = .github/workflows/android.yml
           jq -e --arg gate "$(git rev-parse HEAD^)" --arg source "$source" '.source_base==$source and .approved_gate_sha==$gate and .runtime_sha==$gate and .version_code==3 and .profile=="napomni"' marker/napomni-102.json
           if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
           test -c /dev/kvm
@@ -103,6 +103,23 @@ jobs:
             sha256sum "$apk"
           done
           cmp old.apk.cert new.apk.cert
+          python3 - <<'PY'
+          import hashlib, json, struct, zipfile
+          def hdr(f,i):
+              f.seek(i.header_offset); h=f.read(30)
+              n,e=struct.unpack_from("<HH",h,26)
+              return h,f.read(n),f.read(e)
+          with zipfile.ZipFile("Napomni.apk") as a, zipfile.ZipFile("new.apk") as b, open("Napomni.apk","rb") as af, open("new.apk","rb") as bf:
+              deltas=[]
+              for i in a.infolist():
+                  j=b.getinfo(i.filename)
+                  assert a.read(i)==b.read(j),i.filename
+                  x,y=hdr(af,i),hdr(bf,j)
+                  if x!=y or i.extra!=j.extra:
+                      deltas.append({"name":i.filename,"old_local_extra":x[2].hex(),"new_local_extra":y[2].hex(),"old_central_extra":i.extra.hex(),"new_central_extra":j.extra.hex(),"method":i.compress_type})
+              assert len(deltas)<=16
+              print("NAPOMNI_SIGNER_LAYOUT",json.dumps(deltas,separators=(",",":")))
+          PY
           if grep -F '6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' new.apk.cert; then exit 1; fi
       - name: Verify upgrade, saved reminder, alarm, dialogs and update check
         run: |
