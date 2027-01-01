@@ -154,6 +154,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
         }
     }
     val soon=s.rows.firstOrNull { !it.date.isBefore(today) }
+    val host = LocalContext.current
     Scaffold(containerColor=Night,
         floatingActionButton={
             AlarmAction(LocalContext.current) {
@@ -173,6 +174,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                     IconButton(onClick={access=true},modifier=Modifier.semantics { contentDescription="Настройки уведомлений" }) { Mark("bell",Ice) }
                 }
             }
+            item { CommonEntry { host.startActivity(Intent(host, CommonActivity::class.java)) } }
             if(s.error!=null) item { Text(s.error!!,color=Color(0xFFFFB9AA));TextButton(onClick={engine.refresh()}) { Text("Повторить") } }
             if(s.loaded && (!s.notifications || !s.exact || s.restricted)) item {
                 Surface(shape=Shape,color=Panel,border=BorderStroke(1.dp,Edge)) {

@@ -25,6 +25,19 @@
                 <data android:mimeType="text/*"/>
             </intent-filter>
         </activity>
+        <provider android:name=".CommonProvider" android:authorities="${applicationId}.common"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/common_files"/>
+        </provider>
+        <activity android:name=".CommonActivity" android:label="Общее · Напомни"
+            android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+        </activity>
         <service android:name=".AlarmService" android:foregroundServiceType="mediaPlayback" android:exported="false"/>
         <activity android:name=".AlarmActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="pro.veor.d3reminder.ringing"/>
         <receiver android:name=".ClockReceiver" android:exported="false">

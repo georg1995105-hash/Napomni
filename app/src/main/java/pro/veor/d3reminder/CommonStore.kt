@@ -1,0 +1,94 @@
+package pro.veor.d3reminder
+
+import android.content.*
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.*
+import java.util.UUID
+
+class CommonProvider : FileProvider()
+
+internal data class CommonItem(val id:String, val time:Long, val device:String,
+    val text:String, val name:String, val mime:String, val size:Long) {
+    val media get() = mime.startsWith("image/") || mime.startsWith("video/")
+    val video get() = mime.startsWith("video/")
+    val isText get() = name.isEmpty()
+    fun bytes() = JSONObject().put("id",id).put("time",time).put("device",device)
+        .put("text",text).put("name",name).put("mime",mime).put("size",size).toString().toByteArray()
+    companion object {
+        fun parse(id:String,bytes:ByteArray):CommonItem {
+            val o=JSONObject(String(bytes,Charsets.UTF_8))
+            require(o.getString("id")==id && UUID.fromString(id).toString()==id)
+            return CommonItem(id,o.getLong("time"),o.getString("device"),o.getString("text"),
+                o.getString("name"),o.getString("mime"),o.getLong("size")).also {
+                require(it.name==cleanName(it.name) && it.mime.length<=128 && it.device.length<=100)
+                require(it.size>=0 && if(it.isText) it.text.isNotBlank() && it.size==0L else it.text.isEmpty())
+            }
+        }
+    }
+}
+
+private fun cleanName(s:String)=s.filterNot { it=='/' || it=='\\' || it.isISOControl() || it=='\u202e' }.trim().trim('.').take(150).trimEnd('.',' ')
+
+internal class CommonStore(context:Context) {
+    private val app=context.applicationContext
+    private val root=File(app.filesDir,"common")
+    private val metadata=File(root,"entries").apply { mkdirs() }
+    private val dir=File(root,"items").apply { mkdirs() }
+    private val prefs=app.getSharedPreferences("feed_flags",Context.MODE_PRIVATE)
+    private fun meta(id:String)=File(metadata,"$id.json")
+    fun file(row:CommonItem)=File(File(dir,row.id),row.name)
+    fun uri(row:CommonItem):Uri=FileProvider.getUriForFile(app,app.packageName+".common",file(row))
+    fun rows()=metadata.listFiles().orEmpty().filter { it.extension=="json" }.mapNotNull { f ->
+        runCatching { CommonItem.parse(f.nameWithoutExtension,f.readBytes()) }.getOrNull()
+    }.sortedByDescending { it.time }
+    fun flag(key:String)=prefs.getBoolean(key,false)
+    fun mark(key:String,value:Boolean=true){ prefs.edit().putBoolean(key,value).apply() }
+    fun contains(id:String)=meta(id).isFile
+    fun write(row:CommonItem) {
+        val bytes=row.bytes()
+        require(bytes.size<=524288)
+        atomic(meta(row.id)){it.write(bytes)}
+    }
+    fun atomic(target:File,body:(OutputStream)->Unit){
+        val parent=checkNotNull(target.parentFile)
+        parent.mkdirs()
+        val tmp=File.createTempFile("part-", ".tmp",parent)
+        try {
+            tmp.outputStream().buffered().use(body)
+            check(tmp.renameTo(target))
+        } finally { tmp.delete() }
+    }
+    fun text(value:String) {
+        val s=value.trim()
+        require(s.isNotEmpty() && s.length<=100000)
+        write(CommonItem(UUID.randomUUID().toString(),System.currentTimeMillis(),Build.MODEL.take(100),s,"","text/plain",0))
+    }
+    fun addUri(uri:Uri,external:Boolean=false) {
+        require(uri.scheme=="content" && uri.authority!=null)
+        val cr=app.contentResolver
+        if(external) {
+            require(!uri.authority.orEmpty().startsWith(app.packageName))
+            require(app.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED)
+        }
+        val name=runCatching { cr.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+            if(it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+        val row=CommonItem(UUID.randomUUID().toString(),System.currentTimeMillis(),Build.MODEL.take(100),"",
+            cleanName(name.orEmpty()).ifBlank { "Вложение" },cr.getType(uri)?.take(128)?:"application/octet-stream",0)
+        val target=file(row)
+        try {
+            atomic(target){ out->checkNotNull(cr.openInputStream(uri)).use { input->input.copyTo(out,65536) } }
+            write(row.copy(size=target.length()))
+        } catch(e:Exception){ target.delete(); throw e }
+    }
+    fun hide(row:CommonItem){
+        mark("hide"+row.id)
+        if(!row.isText)file(row).delete()
+        meta(row.id).delete()
+    }
+}
