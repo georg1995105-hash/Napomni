@@ -2,6 +2,9 @@ name: Напомни · Общее 1.0.3 · QA
 on:
   push:
     branches: [feature/napomni-common-103]
+concurrency:
+  group: napomni-common-qa-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -66,6 +69,7 @@ jobs:
       - name: Build, lint and run focused unit checks
         run: |
           set -euo pipefail
+          gradle --max-workers=2 :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
           mkdir "$RUNNER_TEMP/previous"
           git archive 3a0003a40dded71d4ec2d9e1e65ef9f74cf3644f | tar -x -C "$RUNNER_TEMP/previous"
           gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleRelease
