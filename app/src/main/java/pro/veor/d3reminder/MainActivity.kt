@@ -127,7 +127,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
             received()
         }
     }
-    if(command) CommandDialog(shared,s.rows,{command=false;shared=null}) { id,seed ->
+    if(command) CommandDialog(shared,s.rows,engine,operations,{command=false;shared=null}) { id,seed ->
         draft=seed
         edit=id
         command=false
@@ -376,7 +376,7 @@ private fun DeadlineBadge(day:LocalDate,today:LocalDate) {
 internal fun timeLabel(minutes:Int) = "%02d:%02d".format(Locale.ROOT,minutes/60,minutes%60)
 
 @Composable
-private fun Mark(kind:String,tint:Color,side:Int=24) {
+internal fun Mark(kind:String,tint:Color,side:Int=24) {
     Canvas(Modifier.size(side.dp)) {
         val u=size.minDimension/24f
         fun p(x:Int,y:Int)=Offset(x*u,y*u)

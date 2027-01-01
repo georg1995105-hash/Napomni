@@ -1,9 +1,25 @@
 package pro.veor.d3reminder
 
-import android.app.Activity
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import java.time.Instant
+import java.time.ZoneId
+import java.util.UUID
+import kotlin.math.*
 import android.content.Intent
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -26,11 +42,6 @@ internal fun Intent.sharedText():String? {
     }.getOrNull()
 }
 
-internal fun speechChoices(data:Intent?):List<String> = runCatching {
-    data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty().take(5)
-        .map { it.trim().take(1024) }.filter { it.isNotBlank() }.distinct()
-}.getOrDefault(emptyList())
-
 internal fun Command.draft(row:Entry?)=Bundle().apply {
     putString("title",row?.name ?: title.take(160))
     target(row)?.let { putLong("day",it.toEpochDay()) }
@@ -40,41 +51,88 @@ internal fun Command.draft(row:Entry?)=Bundle().apply {
 }
 
 @Composable
-internal fun CommandDialog(shared:String?,rows:List<Entry>,close:()->Unit,
-                           review:(Long,Bundle)->Unit) {
-    var phrase by rememberSaveable { mutableStateOf(shared.orEmpty()) }
-    var firstLaunch by rememberSaveable { mutableStateOf(shared==null) }
-    var feedback by rememberSaveable { mutableStateOf("") }
-    var choices by remember { mutableStateOf(emptyList<String>()) }
-    var selected by rememberSaveable(phrase) { mutableStateOf<Long?>(null) }
-    val recognizer=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val variants=if(result.resultCode==Activity.RESULT_OK) speechChoices(result.data) else emptyList()
-        if(variants.isEmpty()) feedback="Повторите фразу или введите её вручную."
-        else {
-            choices=variants
-            phrase=variants.first()
-            feedback=""
+private fun Wave(session:Dictation) {
+    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+        val step=size.width/33
+        for(i in 0..32) {
+            val x=(i+.5f)*step
+            val weight=1f-abs(i-16)/20f
+            val amplitude=if(session.finishing) .08f else session.level
+            val height=2.dp.toPx()+weight*size.height*.45f*amplitude*(.55f+.45f*abs(sin(i*1.9f)))
+            drawLine(Blue.copy(alpha=.45f+.55f*weight),Offset(x,center.y-height),
+                Offset(x,center.y+height),step*.53f,StrokeCap.Round)
         }
     }
-    fun speak() {
-        val intent=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ru-RU")
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,5)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT,"Назовите срок или скажите, что перенести")
-        try { recognizer.launch(intent) }
-        catch(_:android.content.ActivityNotFoundException) {
-            feedback="На телефоне нет службы распознавания речи. Введите команду вручную."
-        } catch(_:SecurityException) { feedback="Распознавание недоступно. Введите команду вручную." }
+}
+
+@Composable
+internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operations:Map<String,OperationState>,
+                           close:()->Unit,review:(Long,Bundle)->Unit) {
+    val context=LocalContext.current
+    val owner=LocalActivity.current as ComponentActivity
+    val voice=remember { Dictation(context.applicationContext) }
+    var spokenAt by rememberSaveable { mutableStateOf(LocalDateTime.now().toString()) }
+    var phrase by rememberSaveable { mutableStateOf(shared.orEmpty()) }
+    var choices by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable(phrase) { mutableStateOf<Long?>(null) }
+    var firstLaunch by rememberSaveable { mutableStateOf(shared==null) }
+    var service by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(false) }
+    var resumed by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    val token=rememberSaveable { UUID.randomUUID().toString() }
+    val op=operations[token]
+    val saving=op==OperationState.RUNNING
+    val locked=saving || op==OperationState.STALE || op==OperationState.SAVED
+    LaunchedEffect(op) { if(op==OperationState.SAVED) close() }
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if(allowed) pending=true else voice.permissionDenied()
     }
-    LaunchedEffect(Unit) { if(firstLaunch) { firstLaunch=false;speak() } }
-    val now=remember(phrase) { LocalDateTime.now() }
-    var hour by rememberSaveable(phrase) { mutableStateOf<Int?>(null) }
+    DisposableEffect(owner,voice) {
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_RESUME) resumed=true
+            if(event==Lifecycle.Event.ON_PAUSE || event==Lifecycle.Event.ON_STOP) {
+                resumed=false
+                pending=false
+                voice.cancel()
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer);voice.cancel() }
+    }
+    fun speak(useService:Boolean=false) {
+        if(locked || shared!=null || voice.listening || !resumed) return
+        service=useService
+        if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+            pending=true
+        else permission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    LaunchedEffect(resumed,pending) {
+        if(!resumed || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        if(firstLaunch) { firstLaunch=false;speak() }
+        if(pending && !locked && shared==null) {
+            pending=false
+            voice.start(service,rows.map { it.name }) { results ->
+                val heard=LocalDateTime.now()
+                spokenAt=heard.toString()
+                val ranked=rankSpeech(results,rows,heard)
+                choices=ArrayList(ranked)
+                expanded=false
+                phrase=ranked.first()
+                selected=null
+            }
+        }
+    }
+    val now=remember(spokenAt,phrase) { if(phrase in choices) LocalDateTime.parse(spokenAt) else LocalDateTime.now() }
+    var hour by rememberSaveable(phrase,spokenAt) { mutableStateOf<Int?>(null) }
     val parsed=remember(phrase,shared,now) { Commands.parse(phrase,shared!=null,now) }
     val cmd=if(parsed.hourChoice && hour!=null) parsed.copy(minute=hour) else parsed
     val matches=remember(cmd,rows) { if(cmd.move) cmd.candidates(rows) else emptyList() }
     val chosen=matches.singleOrNull() ?: matches.find { it.id==selected }
-    val dest=cmd.target(chosen)
+    val dest=cmd.target(chosen) ?: hour?.takeIf { !cmd.move && cmd.hourChoice && cmd.lead==null }?.let {
+        if(it>now.hour*60+now.minute) now.toLocalDate() else now.toLocalDate().plusDays(1)
+    }
+    fun draft()=cmd.copy(day=dest).draft(chosen)
     val warning=when {
         phrase.isBlank() -> null
         cmd.problem!=null -> cmd.problem
@@ -86,19 +144,43 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,close:()->Unit,
             (cmd.lead==null || cmd.lead==chosen?.leadDays) -> "Дата, время и интервал остались прежними."
         else -> null
     }
-    AlertDialog(onDismissRequest=close,title={
-        Text(when { shared!=null -> "Из другого приложения";cmd.move -> "Перенос срока";else -> "Голосовая команда" })
+    val spoken=shared==null
+    val name=chosen?.name ?: cmd.title
+    val minute=cmd.minute ?: chosen?.minuteOfDay ?: Policy.DEFAULT_MINUTE
+    val lead=cmd.lead ?: chosen?.leadDays ?: 0
+    val zone=ZoneId.systemDefault()
+    val trigger=dest?.let { Policy.trigger(it,zone,lead,minute) }
+    val complete=spoken && dest!=null && name.isNotBlank() && name.length<=160 &&
+        trigger!=null && trigger.isAfter(Instant.now()) && warning==null && voice.message.isEmpty()
+    val listening=voice.listening
+    fun dismiss() {
+        if(!saving) { pending=false;voice.cancel();close() }
+    }
+    AlertDialog(onDismissRequest={dismiss()},title={
+        Text(when {
+            !spoken -> "Из другого приложения"
+            listening -> if(voice.finishing) "Распознаю…" else "Слушаю"
+            phrase.isBlank() -> "Голосовая команда"
+            cmd.move -> "Перенос срока"
+            else -> "Новый срок"
+        })
     },text={
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value=phrase,onValueChange={if(it.length<=4096) {phrase=it;choices=emptyList();feedback=""}},
-                label={Text(if(shared==null) "Команда" else "Полученный текст")},maxLines=5,
-                modifier=Modifier.fillMaxWidth(),shape=ControlShape)
-            if(shared==null) {
-                TextButton(onClick={speak()}) { Text("Сказать ещё раз") }
-                if(feedback.isNotEmpty()) Text(feedback)
-                if(phrase.isBlank()) Text("«Оплатить счёт пятого мая в 10:30 за два дня»\n«Перенеси оплату на неделю»")
-                choices.filter { it!=phrase }.take(2).forEach { variant ->
-                    TextButton(onClick={phrase=variant}) { Text(variant,maxLines=2) }
+            if(listening) {
+                Wave(voice)
+                Text(voice.live.ifBlank { "Например, «Оплатить счёт завтра в шесть вечера»" },
+                    style=MaterialTheme.typography.bodyLarge,
+                    color=if(voice.live.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else Color.White)
+                return@Column
+            }
+            if(spoken && voice.message.isNotEmpty()) Text(voice.message,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(!spoken || expanded || phrase.isBlank() || warning!=null || !complete) {
+                OutlinedTextField(value=phrase,onValueChange={
+                    if(it.length<=4096) { phrase=it;choices=arrayListOf();expanded=spoken;voice.message="" }
+                },enabled=!locked,label={Text(if(spoken) "Команда" else "Полученный текст")},maxLines=5,
+                    modifier=Modifier.fillMaxWidth(),shape=ControlShape)
+                if(expanded) choices.filter { it!=phrase }.forEach { variant ->
+                    TextButton(onClick={phrase=variant;expanded=false},enabled=!locked) { Text(variant,maxLines=3) }
                 }
             }
             if(warning!=null) Text(warning,color=Color(0xFFFFC380))
@@ -121,18 +203,56 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,close:()->Unit,
                 if(matches.size>12) Text("Уточните название, чтобы сузить поиск.")
             }
             if(phrase.isNotBlank() && warning==null) {
-                if(chosen!=null) Text(chosen.name+" · "+chosen.date.format(formatDate))
-                else Text(cmd.title.take(160).ifEmpty { "Добавьте название в редакторе" })
-                if(cmd.title.length>160 && !cmd.move) Text("Проверьте сокращённое название.")
-                Text((dest?.format(formatDate) ?: "Укажите дату в редакторе")+" · "+
-                    timeLabel(cmd.minute ?: chosen?.minuteOfDay ?: Policy.DEFAULT_MINUTE),color=Blue)
-                val lead=cmd.lead ?: chosen?.leadDays ?: 0
-                Text(if(lead==0) "Сигнал в день срока" else "За $lead дн. до срока")
+                if(chosen!=null) Text("Было "+chosen.date.format(formatDate)+" в "+timeLabel(chosen.minuteOfDay),
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(name.take(160).ifEmpty { "Добавьте название в редакторе" },fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+                if(name.length>160) Text("Проверьте сокращённое название.")
+                Text((dest?.format(formatDate) ?: "Укажите дату в редакторе")+" · "+timeLabel(minute),color=Blue,
+                    fontSize=18.sp,fontWeight=FontWeight.Medium)
+                if(trigger!=null && !trigger.isAfter(Instant.now())) Text("Время сигнала уже прошло. Уточните его в редакторе.")
+                else if(lead!=0 && trigger!=null) Text("Напомнить "+trigger.atZone(zone).format(formatDate)+" в "+timeLabel(minute))
+                if(complete) {
+                    OutlinedButton(onClick={review(chosen?.id ?: 0L,draft())},enabled=!locked,
+                        shape=ControlShape,border=controlBorder(!locked)) { Text("Изменить срок") }
+                }
             }
+            if(spoken && !locked) {
+                if(voice.denied) TextButton(onClick={
+                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:"+context.packageName))) }
+                }) { Text("Настройки микрофона") }
+                if(voice.offerService) {
+                    Text("Служба телефона может обрабатывать речь через интернет.",style=MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick={speak(true)},shape=ControlShape,border=controlBorder(true)) {
+                        Text("Использовать один раз")
+                    }
+                }
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick={speak()}) { Mark("mic",Blue,18);Text(" Повторить") }
+                    if(phrase.isNotBlank() && (choices.size>1 || complete)) TextButton(onClick={expanded=!expanded}) {
+                        Text(if(expanded) "Свернуть" else if(choices.size>1) "Варианты" else "Править текст")
+                    }
+                }
+            }
+            if(op==OperationState.FAILED) Text("Не удалось сохранить. Повторите попытку.")
+            if(op==OperationState.STALE) Text("Срок уже изменён. Откройте его заново.")
         }
     },confirmButton={
-        Button(onClick={review(chosen?.id ?: 0L,cmd.draft(chosen))},enabled=phrase.isNotBlank() && warning==null,shape=ControlShape) {
-            Text("Проверить")
+        if(listening) Button(onClick={voice.stop()},enabled=!voice.finishing,shape=ControlShape) { Text("Готово") }
+        else Button(onClick={
+            if(complete && dest!=null) {
+                if(trigger?.isAfter(Instant.now())==true)
+                    engine.save(token,chosen?.id,chosen?.revision,name,dest,lead,minute)
+                else voice.message="Время уже прошло."
+            } else review(chosen?.id ?: 0L,draft())
+        },enabled=phrase.isNotBlank() && warning==null && !locked && !pending,shape=ControlShape) {
+            Text(when {
+                saving -> "Сохранение…"
+                !spoken -> "Проверить"
+                !complete -> "Уточнить"
+                chosen!=null -> "Перенести"
+                else -> "Сохранить"
+            })
         }
-    },dismissButton={TextButton(onClick=close){Text("Отмена")}})
+    },dismissButton={TextButton(onClick={dismiss()},enabled=!saving){Text("Отмена")}})
 }

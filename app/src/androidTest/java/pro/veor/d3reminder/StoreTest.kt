@@ -40,9 +40,46 @@ class StoreTest {
             if(::fixtureDir.isInitialized) check(fixtureDir.delete()) { "Isolated fixture directory not empty" }
         }
     }
+    @Test fun dictationCallbacksAreBoundToOneSession() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val speech=Dictation(context)
+            val heard=mutableListOf<String>()
+            fun result(text:String)=android.os.Bundle().apply {
+                putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION,arrayListOf(text))
+            }
+            try {
+                val cancelled=speech.begin(false) { heard.addAll(it) }
+                cancelled.onRmsChanged(8f)
+                cancelled.onPartialResults(result("оплатить"))
+                assertTrue(speech.listening && speech.level>0f)
+                assertEquals("оплатить",speech.live)
+                speech.cancel()
+                assertFalse(speech.listening)
+                val active=speech.begin(false) { heard.addAll(it) }
+                cancelled.onResults(result("не сохранять"))
+                cancelled.onError(android.speech.SpeechRecognizer.ERROR_CLIENT)
+                assertTrue(heard.isEmpty() && speech.listening)
+                active.onEndOfSpeech()
+                assertTrue(speech.finishing)
+                active.onResults(result("завтра в 19:45 оплатить"))
+                active.onResults(result("дубль"))
+                assertEquals(listOf("завтра в 19:45 оплатить"),heard)
+                assertFalse(speech.listening)
+                val denied=speech.begin(false) { heard.addAll(it) }
+                denied.onError(android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                assertTrue(speech.denied && !speech.listening)
+                val request=voiceRequest(false,listOf("личное название"))
+                assertTrue(request.getBooleanExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS,false))
+                assertFalse(request.hasExtra("android.speech.extra.BIASING_STRINGS"))
+            } finally { speech.cancel() }
+        }
+    }
+
     @Test fun speechResultToConfirmedMove() {
-        val raw=android.content.Intent().putStringArrayListExtra(
-            android.speech.RecognizerIntent.EXTRA_RESULTS,arrayListOf("Оплатить сервер через неделю в 18:20 за два дня","", "Сервер"))
+        val raw=android.os.Bundle().apply {
+            putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION,
+                arrayListOf("Оплатить сервер через неделю в 18:20 за два дня","", "Сервер"))
+        }
         val options=speechChoices(raw)
         assertEquals(2,options.size)
         val fixed=LocalDate.now().atTime(10,30)

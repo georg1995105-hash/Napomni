@@ -63,4 +63,24 @@ class CommandTest {
         assertEquals(2,c.candidates(listOf(row,row.copy(id=2,name="Оплата сервера Германия"),row.copy(id=3,name="Почта"))).size)
         assertTrue(c.candidates(listOf(row.copy(name="Почта"))).isEmpty())
     }
+    @Test fun naturalTimesAndRanking() {
+        val c=read("Напомни мне оплатить счёт завтра в полдевятого вечера")
+        assertNull(c.problem)
+        assertEquals("оплатить счёт",c.title)
+        assertEquals(LocalDate.of(2027,1,1),c.day)
+        assertEquals(20*60+30,c.minute)
+        assertEquals(8*60+45,read("Встреча без четверти девять утра").minute)
+        assertEquals(14*60+15,read("Встреча в четверть третьего дня").minute)
+        assertTrue(read("Встреча завтра в половине девятого").hourChoice)
+        assertTrue(read("Встреча завтра в половину девятого").hourChoice)
+        assertEquals(80,read("Позвонить через полтора часа").minute)
+        assertEquals(70,read("Позвонить через час и двадцать минут").minute)
+        assertEquals(LocalDate.of(2027,1,1),read("Встреча в 19:45").day)
+        assertNull(read("Встреча в 19:45",true).day)
+        val variants=listOf("Оплатить","Оплатить завтра в 19:45","Перенеси оплату на завтра")
+        assertEquals(variants[1],rankSpeech(variants,emptyList(),now).first())
+        val row=Entry(9,"Оплата сервера",LocalDate.of(2027,1,31),Outcome.PENDING)
+        val moves=listOf("Перенеси овощи на завтра","Перенеси оплату сервера на завтра")
+        assertEquals(moves[1],rankSpeech(moves,listOf(row),now).first())
+    }
 }

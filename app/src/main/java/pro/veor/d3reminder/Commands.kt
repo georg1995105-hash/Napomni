@@ -46,6 +46,24 @@ internal data class Command(
     }
 }
 
+// Keep the recognizer's order among equally usable readings. Never turn
+// a request to create a reminder into an edit based on a secondary variant.
+internal fun rankSpeech(variants:List<String>,rows:List<Entry>,now:LocalDateTime):List<String> {
+    val parsed=variants.take(5).distinct().associateWith { Commands.parse(it,false,now) }
+    val first=parsed.values.firstOrNull() ?: return emptyList()
+    return parsed.keys.sortedByDescending { phrase ->
+        val c=parsed.getValue(phrase)
+        when {
+            c.move!=first.move -> -2
+            c.problem!=null -> -1
+            c.move -> when(c.candidates(rows).size) { 0 -> 0;1 -> 4;else -> 2 }
+            c.title.isBlank() || c.day==null -> 0
+            c.minute==null || c.hourChoice -> 2
+            else -> 4
+        }
+    }
+}
+
 internal object Commands {
     private val months="января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(" ")
     private val weekdays="понедельник вторник среду четверг пятницу субботу воскресенье".split(" ")
@@ -89,14 +107,19 @@ internal object Commands {
     private val clock=Regex("""${start}(?:(?:в|к|на) )?(\d{1,2}):(\d{2})(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
     private val spokenTime=Regex("""${start}(?:в|к) ($num)(?: (?:часа|часов|час))?(?: ($num)(?: (?:минуты|минуту|минут))?)?(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
     private val after=Regex("""${start}через (?:($num) )?(час|часа|часов|минуту|минуты|минут)${end}""",RegexOption.IGNORE_CASE)
+    private val ordinalHours=ordinals.take(12).joinToString("|").replace("четвертого","четв[её]ртого")
+    private val fraction=Regex("""${start}(?:(?:в|к|на) )?(пол ?|половин[ауе] |четверть )($ordinalHours)(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
+    private val beforeHour=Regex("""${start}(?:(?:в|к|на) )?без (пяти|десяти|четверти|двадцати|5|10|15|20)(?: минут)? (час|$num)(?: (утра|вечера|дня|ночи))?${end}""",RegexOption.IGNORE_CASE)
+    private val hourAndMinutes=Regex("""${start}через (?:($num) )?(?:час|часа|часов) (?:и )?($num) (?:минуту|минуты|минут)${end}""",RegexOption.IGNORE_CASE)
     private val spaces=Regex("""\s+""")
 
     fun parse(input:String,shared:Boolean,now:LocalDateTime=LocalDateTime.now()):Command {
         val today=now.toLocalDate()
         var text=input.take(4096).replace(spaces," ").trim()
+        if(!shared) text=text.replaceFirst(Regex("""^(?:пожалуйста|слушай)[, ]+""",RegexOption.IGNORE_CASE),"")
         val move=!shared && moveVerb.containsMatchIn(text)
         if(move) text=text.replaceFirst(moveVerb,"")
-        text=text.replaceFirst(Regex("""^(?:напомни(?: мне)?|добавь(?: срок| напоминание)?|создай напоминание)${end}[ ,:]*""",RegexOption.IGNORE_CASE),"")
+        text=text.replaceFirst(Regex("""^(?:напомни(?: мне)?|добавь(?: срок| напоминание)?|(?:создай|поставь) (?:мне )?напоминание(?: на)?)${end}[ ,:]*""",RegexOption.IGNORE_CASE),"")
         val correct=!shared && correction.containsMatchIn(text)
         var problem:String?=null
         var date:LocalDate?=null
@@ -141,6 +164,15 @@ internal object Commands {
                 hourChoice=spoken && h in 1..11 && suffix.isEmpty()
             }
         }
+        fun partHour(next:Int,minutes:Int,suffix:String) {
+            if(next !in 1..24 || (suffix.isNotBlank() && next>12)) {
+                issue("Уточните время.")
+                return
+            }
+            val h=if(next==1 && suffix !in listOf("ночи","утра")) 12 else next-1
+            if(h==12 && suffix.isEmpty()) issue("Уточните время цифрами, например 12:30.")
+            else time(h,minutes,suffix,spoken=true)
+        }
         // Keep links intact. A URL may contain a date or colon-separated port.
         val links=mutableListOf<String>()
         text=Regex("""https?://\S+""",RegexOption.IGNORE_CASE).replace(text) { links+=it.value;"\uE000" }
@@ -159,6 +191,23 @@ internal object Commands {
                 .replace(dotClock) { it.groupValues[1]+" "+it.groupValues[2]+":"+it.groupValues[3] }
                 .replace(neutralDay) { neutral.getValue(it.groupValues[1].lowercase().replace('ё','е'))+" " }
             if(Regex("""(?i)\d +или +\d""").containsMatchIn(text)) issue("Уточните, какой вариант оставить.")
+            if(!shared) {
+                text=text.replace(Regex("""(?i)${start}через (?:полтора|1[.,]5) часа${end}"""),"через 90 минут")
+                    .replace(Regex("""(?i)${start}через четверть часа${end}"""),"через 15 минут")
+                    .replace(Regex("""(?i)${start}через час с половиной${end}"""),"через 90 минут")
+                extract(hourAndMinutes) { g ->
+                    val n=(if(g[1].isBlank()) 1 else number(g[1]))*60+number(g[2])
+                    val at=now.plusMinutes(n.toLong())
+                    setDay(at.toLocalDate());time(at.hour,at.minute,"")
+                }
+                extract(fraction) { g ->
+                    partHour(ordinals.indexOf(g[2])+1,if(g[1].startsWith("четверть")) 15 else 30,g[3])
+                }
+                extract(beforeHour) { g ->
+                    val offset=when(g[1]) { "пяти" -> 5;"десяти" -> 10;"четверти" -> 15;"двадцати" -> 20;else -> g[1].toInt() }
+                    partHour(if(g[2]=="час") 1 else number(g[2]),60-offset,g[3])
+                }
+            }
             extract(leadRule) { g ->
                 val n=period(if(g[1].isEmpty()) 1 else number(g[1]),g[2]).days
                 if(n>365 || (foundLead && n!=lead)) issue("Уточните, за сколько дней напомнить (0–365).")
@@ -201,6 +250,9 @@ internal object Commands {
             .replace(Regex("""(?i)^(?:на|до|к|в) +"""),"").trim(' ','.',',',':')
         var index=0
         text=Regex("\uE000").replace(text) { links.getOrNull(index++).orEmpty() }
+        if(!shared && !move && !hourChoice && date==null && minute!=null && problem==null && lead==null) {
+            date=if(requireNotNull(minute)>now.hour*60+now.minute) today else today.plusDays(1)
+        }
         if((date?.year ?: today.year) !in 1900..2100) issue("Выберите год до 2100.")
         if(date?.isBefore(today)==true) issue("Эта дата уже прошла. Уточните год.")
         if(move && date==null && shift==null && minute==null) issue("На какую дату или на сколько дней перенести?")
