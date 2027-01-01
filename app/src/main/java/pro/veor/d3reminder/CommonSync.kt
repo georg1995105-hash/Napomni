@@ -58,7 +58,7 @@ internal object CommonAccount {
     }
 }
 
-internal class Dav(config:JSONObject) {
+internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
     private val base=(config.getString("url").trimEnd('/')+"/").toHttpUrl()
     private val secret=Base64.decode(config.getString("key"),Base64.NO_WRAP)
     private val auth=Credentials.basic(config.getString("user"),config.getString("password"),Charsets.UTF_8)
@@ -68,7 +68,7 @@ internal class Dav(config:JSONObject) {
         require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query==null && base.fragment==null)
         require(secret.size==32 && config.getString("user").isNotBlank() && config.getString("password").isNotEmpty())
     }
-    private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client=transport.newBuilder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS).writeTimeout(45,TimeUnit.SECONDS).build()
     private fun request(name:String="")=Request.Builder().url(if(name.isEmpty())base else base.newBuilder().addPathSegment(prefix+name).build())
         .header("Authorization",auth).header("Cache-Control","no-cache")

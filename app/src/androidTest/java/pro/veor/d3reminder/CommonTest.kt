@@ -6,6 +6,11 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
 import java.io.IOException
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
 
 class CommonTest {
     @Test fun localRoundTrip() {
@@ -26,5 +31,67 @@ class CommonTest {
         assertArrayEquals(content,s.file(f).readBytes())
         assertTrue(runCatching { CommonItem.parse(f.id,f.copy(name="../test.bin").bytes()) }.isFailure)
         s.hide(f)
+    }
+
+    @Test fun importPreviewAndExport(){
+        val c:Context=InstrumentationRegistry.getInstrumentation().targetContext
+        val s=CommonStore(c)
+        val f=CommonItem(UUID.randomUUID().toString(),1L,"qa","","camera.png","image/png",0L)
+        val image=android.graphics.Bitmap.createBitmap(320,180,android.graphics.Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.BLUE)
+        s.atomic(s.file(f)){image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}
+        s.addUri(s.uri(f))
+        val row=s.rows().first {it.name=="camera.png"}
+        assertTrue(row.media)
+        assertTrue(row.thumb.isNotEmpty())
+        assertArrayEquals(s.file(f).readBytes(),s.file(row).readBytes())
+        s.hide(row)
+        s.hide(f)
+    }
+
+    @Test fun encryptedTwoDevicesAndReconnect(){
+        val c:Context=InstrumentationRegistry.getInstrumentation().targetContext
+        val cloud=mutableMapOf<String,ByteArray>()
+        val client=OkHttpClient.Builder().addInterceptor { chain->
+            val req=chain.request()
+            val path=req.url.encodedPath
+            val out=when(req.method){
+                "PROPFIND"->("<multistatus>"+cloud.keys.joinToString(""){"<href>$it</href>"}+"</multistatus>").toByteArray()
+                "PUT"->{
+                    val buffer=okio.Buffer()
+                    checkNotNull(req.body).writeTo(buffer)
+                    cloud[path]=buffer.readByteArray()
+                    byteArrayOf()
+                }
+                "GET"->checkNotNull(cloud[path])
+                else->throw IOException()
+            }
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(out.toResponseBody()).build()
+        }.build()
+        val cfg=JSONObject().put("url","https://example.invalid/feed/").put("user","qa")
+            .put("password","synthetic").put("key",CommonAccount.randomKey())
+        val phone=CommonStore(c,UUID.randomUUID().toString())
+        val tablet=CommonStore(c,UUID.randomUUID().toString())
+        val dav=Dav(cfg,client)
+        phone.text("Synthetic private item")
+        val item=CommonItem(UUID.randomUUID().toString(),10L,"qa","","media.bin","application/octet-stream",150000)
+        val bin=ByteArray(150000){(it%251).toByte()}
+        phone.atomic(phone.file(item)){it.write(bin)}
+        phone.write(item)
+        dav.sync(c,phone){false}
+        assertEquals(3,cloud.size)
+        assertFalse(cloud.values.any {String(it).contains("Synthetic private item")})
+        dav.sync(c,tablet){false}
+        assertEquals(2,tablet.rows().size)
+        assertFalse(tablet.file(item).exists())
+        dav.fetch(item,tablet)
+        assertArrayEquals(bin,tablet.file(item).readBytes())
+        tablet.text("reply")
+        dav.sync(c,tablet){false}
+        dav.sync(c,phone){false}
+        dav.sync(c,phone){false}
+        assertEquals(3,phone.rows().size)
+        assertTrue(phone.rows().any {it.text=="reply"})
+        assertEquals(4,cloud.size)
     }
 }

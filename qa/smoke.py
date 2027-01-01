@@ -113,7 +113,7 @@ def run():
     shell("input", "text", "SharedFeed103")
     tap("Отправить")
     capture("common", "SharedFeed103")
-    tap("Копия")
+    tap("Копировать")
     tap("Назад")
     find("UpdateCheck")
     shell("am", "force-stop", PKG)

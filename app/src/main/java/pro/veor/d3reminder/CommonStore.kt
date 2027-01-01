@@ -13,18 +13,18 @@ import java.util.UUID
 class CommonProvider : FileProvider()
 
 internal data class CommonItem(val id:String, val time:Long, val device:String,
-    val text:String, val name:String, val mime:String, val size:Long) {
+    val text:String, val name:String, val mime:String, val size:Long, val thumb:String="") {
     val media get() = mime.startsWith("image/") || mime.startsWith("video/")
     val video get() = mime.startsWith("video/")
     val isText get() = name.isEmpty()
     fun bytes() = JSONObject().put("id",id).put("time",time).put("device",device)
-        .put("text",text).put("name",name).put("mime",mime).put("size",size).toString().toByteArray()
+        .put("text",text).put("name",name).put("mime",mime).put("size",size).put("thumb",thumb).toString().toByteArray()
     companion object {
         fun parse(id:String,bytes:ByteArray):CommonItem {
             val o=JSONObject(String(bytes,Charsets.UTF_8))
             require(o.getString("id")==id && UUID.fromString(id).toString()==id)
             return CommonItem(id,o.getLong("time"),o.getString("device"),o.getString("text"),
-                o.getString("name"),o.getString("mime"),o.getLong("size")).also {
+                o.getString("name"),o.getString("mime"),o.getLong("size"),o.optString("thumb")).also {
                 require(it.name==cleanName(it.name) && it.mime.length<=128 && it.device.length<=100)
                 require(it.size>=0 && if(it.isText) it.text.isNotBlank() && it.size==0L else it.text.isEmpty())
             }
@@ -34,12 +34,12 @@ internal data class CommonItem(val id:String, val time:Long, val device:String,
 
 private fun cleanName(s:String)=s.filterNot { it=='/' || it=='\\' || it.isISOControl() || it=='\u202e' }.trim().trim('.').take(150).trimEnd('.',' ')
 
-internal class CommonStore(context:Context) {
+internal class CommonStore(context:Context, space:String="common") {
     private val app=context.applicationContext
-    private val root=File(app.filesDir,"common")
+    private val root=File(app.filesDir,space)
     private val metadata=File(root,"entries").apply { mkdirs() }
     private val dir=File(root,"items").apply { mkdirs() }
-    private val prefs=app.getSharedPreferences("feed_flags",Context.MODE_PRIVATE)
+    private val prefs=app.getSharedPreferences("feed_flags_"+space,Context.MODE_PRIVATE)
     private fun meta(id:String)=File(metadata,"$id.json")
     fun file(row:CommonItem)=File(File(dir,row.id),row.name)
     fun uri(row:CommonItem):Uri=FileProvider.getUriForFile(app,app.packageName+".common",file(row))
@@ -83,7 +83,13 @@ internal class CommonStore(context:Context) {
         val target=file(row)
         try {
             atomic(target){ out->checkNotNull(cr.openInputStream(uri)).use { input->input.copyTo(out,65536) } }
-            write(row.copy(size=target.length()))
+            val thumb=if(!row.media)"" else runCatching {
+                val bitmap=preview(target,row.video,480) ?: return@runCatching ""
+                val bytes=ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,76,bytes)
+                if(bytes.size()>180000)"" else android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)
+            }.getOrDefault("")
+            write(row.copy(size=target.length(),thumb=thumb))
         } catch(e:Exception){ target.delete(); throw e }
     }
     fun hide(row:CommonItem){

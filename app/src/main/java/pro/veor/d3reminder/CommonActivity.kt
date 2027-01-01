@@ -90,8 +90,9 @@ private fun Intent.files():List<Uri> {
     var query by rememberSaveable { mutableStateOf("") }
     var favorites by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    var sharedFiles by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
     var online by remember { mutableStateOf(CommonAccount.active(c)) }
-    var status by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Обновление…") }
     var busy by remember { mutableStateOf(0) }
     var input by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
@@ -140,7 +141,7 @@ private fun Intent.files():List<Uri> {
     LaunchedEffect(Unit){
         if(share!=null){
             val files=runCatching {share.files()}.getOrDefault(emptyList())
-            if(files.isNotEmpty())insert(files,true)
+            if(files.isNotEmpty())sharedFiles=ArrayList(files)
             else input=runCatching {share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(100000).orEmpty()}.getOrDefault("")
         }
     }
@@ -171,8 +172,19 @@ private fun Intent.files():List<Uri> {
         life.addObserver(observer)
         onDispose {life.removeObserver(observer)}
     }
-    val visible=rows.filter {(!favorites || store.flag("fav"+it.id)) && (it.text+" "+it.name+" "+it.device).contains(query,true)}
     val epoch=revision
+    val visible=remember(epoch,rows,favorites,query){rows.filter {(!favorites || store.flag("fav"+it.id)) && (it.text+" "+it.name+" "+it.device).contains(query,true)}
+    }
+    val groups=remember(visible) {
+        val sections=mutableListOf<MutableList<CommonItem>>()
+        for(x in visible){
+            val last=sections.lastOrNull()
+            if(x.media && last!=null && last.size<3 && last.first().media &&
+                x.device==last.first().device && last.first().time-x.time in 0L..60000L)last.add(x)
+            else sections.add(mutableListOf(x))
+        }
+        sections
+    }
     Box(Modifier.fillMaxSize().background(Base).safeDrawingPadding().imePadding(),contentAlignment=Alignment.TopCenter){
         Column(Modifier.widthIn(max=760.dp).fillMaxSize().padding(horizontal=12.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){
@@ -191,22 +203,36 @@ private fun Intent.files():List<Uri> {
                 if(visible.isEmpty())item{
                     Text(if(favorites || query.isNotEmpty())"Ничего не найдено" else "Добавьте текст, фото, видео или файл",Modifier.padding(20.dp),color=Secondary)
                 }
-                items(visible,key={it.id}){row->
+                items(groups,key={it.first().id}){group->
+                    val row=group.first()
                     val local=row.isText||store.file(row).isFile
                     Surface(Modifier.fillMaxWidth(),color=if(row.isText)Color(0xff1a2e45) else CardBg,shape=Round){
                         Column(Modifier.padding(8.dp)){
-                            if(row.media)key(local,row.id){
+                            if(group.size>1) {
+                                Row(Modifier.fillMaxWidth().height(218.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                                    group.take(2).forEachIndexed { index,entry->
+                                        Column(Modifier.weight(if(index==0 && group.size==3)1.65f else 1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                            val sub=if(index==0)listOf(entry) else group.drop(1)
+                                            sub.forEach { child->
+                                                Box(Modifier.weight(1f)){
+                                                    Thumb(child,store,store.file(child).isFile,fill=true){open(child)}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }else if(row.media)key(local,row.id){
                                 Thumb(row,store,local){open(row)}
                             }
-                            if(!row.media || !local)Row(Modifier.fillMaxWidth().clickable {open(row)}.padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(group.size==1 && (!row.media || (!local && row.thumb.isEmpty())))Row(Modifier.fillMaxWidth().clickable {open(row)}.padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
                                 if(!row.isText)Icon(Icons.Default.List,null,tint=Sky,modifier=Modifier.padding(end=10.dp))
                                 Text(if(row.isText)row.text else row.name,Modifier.weight(1f),fontSize=16.sp,maxLines=5,overflow=TextOverflow.Ellipsis)
-                                if(row.isText)TextButton(onClick={copy(row.text)}){Text("Копия")}
+                                if(row.isText)TextButton(onClick={copy(row.text)}){Text("Копировать")}
                                 else Tool(if(local)Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,if(local)"Открыть" else "Загрузить"){open(row)}
                             }
                             Row(Modifier.padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
                                 val whenText=Instant.ofEpochMilli(row.time).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM · HH:mm"))
-                                val size=if(row.isText)"" else " · "+android.text.format.Formatter.formatShortFileSize(c,row.size)
+                                val size=if(group.size>1)" · "+group.size+" файла" else if(row.isText)"" else " · "+android.text.format.Formatter.formatShortFileSize(c,row.size)
                                 Text(row.device+" · "+whenText+size,Modifier.weight(1f),color=Secondary,fontSize=12.sp,maxLines=2)
                                 val saved=remember(epoch,row.id){store.flag("fav"+row.id)}
                                 Tool(Icons.Default.Star,"Закрепить",if(saved)Sky else Secondary.copy(alpha=.45f)){store.mark("fav"+row.id,!saved);revision++}
@@ -216,12 +242,21 @@ private fun Intent.files():List<Uri> {
                     }
                 }
             }
+            if(sharedFiles.isNotEmpty())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Выбрано файлов: "+sharedFiles.size,Modifier.weight(1f))
+                Tool(Icons.Default.Close,"Убрать вложения"){sharedFiles=arrayListOf()}
+            }
             Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Tool(Icons.Default.Add,"Прикрепить файл"){picker.launch(arrayOf("*/*"))}
                 OutlinedTextField(input,{if(it.length<=100000)input=it},Modifier.weight(1f),maxLines=4,placeholder={Text("Текст или ссылка",maxLines=1,fontSize=14.sp)},shape=Round)
-                Tool(Icons.Default.Send,"Отправить",if(input.isBlank())Secondary else Sky){
+                Tool(Icons.Default.Send,"Отправить",if(input.isBlank() && sharedFiles.isEmpty())Secondary else Sky){
                     val v=input.trim()
-                    if(v.isNotEmpty() && busy==0)scope.launch {
+                    val ready=busy==0
+                    if(sharedFiles.isNotEmpty() && ready){
+                        insert(sharedFiles,true)
+                        sharedFiles=arrayListOf()
+                    }
+                    if(v.isNotEmpty() && ready)scope.launch {
                         busy++
                         try{
                             withContext(Dispatchers.IO){store.text(v)}
@@ -240,7 +275,7 @@ private fun Intent.files():List<Uri> {
     if(editing)Connection(online){editing=false;online=CommonAccount.active(c)}
 }
 
-private fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap? {
+internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap? {
     if(video){
         val r=MediaMetadataRetriever()
         return try{
@@ -256,18 +291,24 @@ private fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap? 
     return BitmapFactory.decodeFile(file.path,opts)
 }
 
-@Composable private fun Thumb(row:CommonItem,store:CommonStore,local:Boolean,detail:Boolean=false,click:()->Unit){
+@Composable private fun Thumb(row:CommonItem,store:CommonStore,local:Boolean,detail:Boolean=false,fill:Boolean=false,click:()->Unit){
     val img by produceState<ImageBitmap?>(null,row.id,local,detail){
         value=withContext(Dispatchers.IO){runCatching {
             if(local)preview(store.file(row),row.video,if(detail)2048 else 960)?.asImageBitmap()
-            else null
+            else if(row.thumb.isNotEmpty()){
+                val raw=android.util.Base64.decode(row.thumb,android.util.Base64.NO_WRAP)
+                val opt=BitmapFactory.Options().apply {inJustDecodeBounds=true}
+                BitmapFactory.decodeByteArray(raw,0,raw.size,opt)
+                require(opt.outWidth in 1..960 && opt.outHeight in 1..960)
+                BitmapFactory.decodeByteArray(raw,0,raw.size)?.asImageBitmap()
+            }else null
         }.getOrNull()}
     }
-    Box(Modifier.fillMaxWidth().height(if(detail)300.dp else 206.dp).clip(RoundedCornerShape(15.dp)).background(Base).clickable(onClick=click),contentAlignment=Alignment.Center){
+    Box(Modifier.fillMaxWidth().then(if(fill)Modifier.fillMaxHeight() else Modifier.height(if(detail)300.dp else 206.dp)).clip(RoundedCornerShape(15.dp)).background(Base).clickable(onClick=click),contentAlignment=Alignment.Center){
         val b=img
         if(b!=null)Image(b,row.name,Modifier.fillMaxSize(),contentScale=if(detail)ContentScale.Fit else ContentScale.Crop)
         else Text(if(local)row.name else "Загрузить",color=Sky)
-        if(row.video && local)Icon(Icons.Default.PlayArrow,"Воспроизвести",Modifier.background(Color.Black.copy(.5f),Round).padding(10.dp),tint=Color.White)
+        if(row.video && (local||b!=null))Icon(Icons.Default.PlayArrow,"Воспроизвести",Modifier.background(Color.Black.copy(.5f),Round).padding(10.dp),tint=Color.White)
     }
 }
 
