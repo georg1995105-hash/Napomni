@@ -63,6 +63,46 @@ class CommandTest {
         assertEquals(2,c.candidates(listOf(row,row.copy(id=2,name="Оплата сервера Германия"),row.copy(id=3,name="Почта"))).size)
         assertTrue(c.candidates(listOf(row.copy(name="Почта"))).isEmpty())
     }
+    @Test fun calendarDeadlineUsesThreeDaysAndShortVoiceUsesItsExactTime() {
+        val zone=ZoneId.of("Europe/Moscow")
+        val due=read("Напомни оплатить сервер пятого февраля в 10:30")
+        assertNull(due.problem)
+        assertEquals(Policy.DEFAULT_LEAD,due.effectiveLead(null))
+        assertEquals(LocalDateTime.of(2027,2,2,10,30),
+            Policy.trigger(requireNotNull(due.day),zone,due.effectiveLead(null),requireNotNull(due.minute)).atZone(zone).toLocalDateTime())
+        val half=read("Позвонить через полчаса")
+        assertNull(half.problem)
+        assertEquals(0,half.effectiveLead(null))
+        assertEquals(LocalDateTime.of(2027,1,1,0,20),
+            Policy.trigger(requireNotNull(half.day),zone,half.effectiveLead(null),requireNotNull(half.minute)).atZone(zone).toLocalDateTime())
+        for(phrase in listOf("Позвонить через час и двадцать минут","Позвонить через полтора часа","Позвонить в 19:45","Встреча в пять")) {
+            val command=read(phrase)
+            assertNull(command.problem)
+            assertEquals(phrase,0,command.effectiveLead(null))
+        }
+        assertEquals(3,read("Позвонить завтра в пять").effectiveLead(null))
+        assertEquals(3,read("Оплатить сервер через неделю").effectiveLead(null))
+        assertEquals(3,read("Оплатить сервер через полчаса, нет, пятого февраля в 10:30").effectiveLead(null))
+        assertEquals(0,read("Оплатить сервер пятого февраля в 10:30, нет, через полчаса").effectiveLead(null))
+        val close=read("Оплатить счёт завтра в 19:45")
+        assertEquals(3,close.effectiveLead(null))
+        assertTrue(Policy.trigger(requireNotNull(close.day),zone,close.effectiveLead(null),requireNotNull(close.minute)).isBefore(now.atZone(zone).toInstant()))
+    }
+    @Test fun leadOverrideShareAndMoveUseSameEffectiveLead() {
+        for(n in listOf(0,1,3,7,31,365)) {
+            val explicit=read("Оплатить сервер пятого февраля за $n дней")
+            assertNull(explicit.problem)
+            assertEquals(n,explicit.effectiveLead(null))
+        }
+        val row=Entry(9,"Оплата сервера",LocalDate.of(2027,1,31),Outcome.PENDING,leadDays=11)
+        assertEquals(11,read("Перенеси оплату сервера ещё на две недели").effectiveLead(row))
+        assertEquals(7,read("Перенеси оплату сервера на пятое февраля за семь дней").effectiveLead(row))
+        val share=read("https://example.org/2028-02-01",true)
+        assertNull(share.day)
+        assertEquals(3,share.effectiveLead(null))
+        assertEquals(3,read("Счёт пятого февраля",true).effectiveLead(null))
+        assertEquals(0,read("Shared завтра в 19:45 за 0 дней",true).effectiveLead(null))
+    }
     @Test fun naturalTimesAndRanking() {
         val c=read("Напомни мне оплатить счёт завтра в полдевятого вечера")
         assertNull(c.problem)

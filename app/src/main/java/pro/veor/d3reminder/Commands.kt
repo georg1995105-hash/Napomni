@@ -20,8 +20,12 @@ internal data class Command(
     val minute:Int?,
     val lead:Int?,
     val problem:String?,
-    val hourChoice:Boolean
+    val hourChoice:Boolean,
+    val immediate:Boolean=false
 ) {
+    // Calendar deadlines inherit the same default as the manual editor;
+    // short clock reminders have no advance, and moves keep the stored interval.
+    fun effectiveLead(row:Entry?):Int = lead ?: row?.leadDays ?: if(immediate) 0 else Policy.DEFAULT_LEAD
     fun target(row:Entry?):LocalDate? = when {
         shift!=null && row!=null -> runCatching { row.date.plus(shift) }.getOrNull()
         day!=null -> day
@@ -124,6 +128,7 @@ internal object Commands {
         var problem:String?=null
         var date:LocalDate?=null
         var shift:Period?=null
+        var dateFromImmediate=false
         var minute:Int?=null
         var hourChoice=false
         var lead:Int?=null
@@ -131,11 +136,11 @@ internal object Commands {
         var foundTime=false
         var foundLead=false
         fun issue(s:String) { if(problem==null) problem=s }
-        fun setDay(d:LocalDate?,delta:Period?=null) {
+        fun setDay(d:LocalDate?,delta:Period?=null,shortTime:Boolean=false) {
             if(d==null && delta==null) { issue("Такой даты нет. Исправьте число или месяц.");return }
             if(foundDate && (d!=date || delta!=shift))
                 issue("Нашёл несколько дат. Оставьте одну дату срока.")
-            date=d;shift=delta;foundDate=true
+            date=d;shift=delta;dateFromImmediate=shortTime;foundDate=true
         }
         fun calendar(day:Int,month:Int,year:Int?) {
             val result=runCatching {
@@ -198,7 +203,7 @@ internal object Commands {
                 extract(hourAndMinutes) { g ->
                     val n=(if(g[1].isBlank()) 1 else number(g[1]))*60+number(g[2])
                     val at=now.plusMinutes(n.toLong())
-                    setDay(at.toLocalDate());time(at.hour,at.minute,"")
+                    setDay(at.toLocalDate(),shortTime=true);time(at.hour,at.minute,"")
                 }
                 extract(fraction) { g ->
                     partHour(ordinals.indexOf(g[2])+1,if(g[1].startsWith("четверть")) 15 else 30,g[3])
@@ -216,7 +221,7 @@ internal object Commands {
             extract(after) { g ->
                 val n=if(g[1].isEmpty()) 1 else number(g[1])
                 val at=now.plusMinutes(n.toLong() * (if(g[2].startsWith("час")) 60L else 1L))
-                setDay(at.toLocalDate());time(at.hour,at.minute,"")
+                setDay(at.toLocalDate(),shortTime=true);time(at.hour,at.minute,"")
             }
             extract(relative) { g ->
                 val p=period(if(g[2].isEmpty()) 1 else number(g[2]),g[3])
@@ -252,10 +257,14 @@ internal object Commands {
         text=Regex("\uE000").replace(text) { links.getOrNull(index++).orEmpty() }
         if(!shared && !move && !hourChoice && date==null && minute!=null && problem==null && lead==null) {
             date=if(requireNotNull(minute)>now.hour*60+now.minute) today else today.plusDays(1)
+            dateFromImmediate=true
         }
         if((date?.year ?: today.year) !in 1900..2100) issue("Выберите год до 2100.")
         if(date?.isBefore(today)==true) issue("Эта дата уже прошла. Уточните год.")
         if(move && date==null && shift==null && minute==null) issue("На какую дату или на сколько дней перенести?")
-        return Command(text,move,date,shift,minute,lead,problem,hourChoice)
+        // A pure inferred clock (including an unresolved morning/evening choice)
+        // is not a due-date reminder; shared text without a date stays a deadline draft.
+        val immediate=!move && (dateFromImmediate || (!shared && date==null && minute!=null && shift==null))
+        return Command(text,move,date,shift,minute,lead,problem,hourChoice,immediate)
     }
 }

@@ -111,6 +111,23 @@ class StoreTest {
         assertEquals(Outcome.PENDING,entry.outcome)
     }
 
+    @Test fun voiceCalendarPreviewMatchesSavedDraft() {
+        val now=LocalDate.now().atTime(10,30)
+        val command=Commands.parse("Оплатить сервер через неделю в 18:20",false,now)
+        val due=requireNotNull(command.day)
+        val zone=java.time.ZoneId.systemDefault()
+        val preview=Policy.trigger(due,zone,command.effectiveLead(null),requireNotNull(command.minute))
+        val draft=command.draft(null)
+        assertEquals(3,command.effectiveLead(null))
+        assertEquals(command.effectiveLead(null),draft.getInt("lead"))
+        assertEquals(Verdict.APPLIED,store.save("voice-calendar-default",null,null,draft.getString("title")!!,
+            LocalDate.ofEpochDay(draft.getLong("day")),draft.getInt("lead"),draft.getInt("minute")).verdict)
+        val saved=store.list().single()
+        assertEquals(3,saved.leadDays)
+        assertEquals(preview,Policy.trigger(saved.date,zone,saved.leadDays,saved.minuteOfDay))
+        assertEquals(due.minusDays(3),preview.atZone(zone).toLocalDate())
+    }
+
     @Test fun createReplayDeleteAndStaleEdit(){
         val id=store.save("create",null,null,"Хостинг",date,3).id!!
         assertEquals(id,store.save("create",null,null,"Хостинг",date,3).id)

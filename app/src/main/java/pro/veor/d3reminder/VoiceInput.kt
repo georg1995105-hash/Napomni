@@ -46,7 +46,7 @@ internal fun Command.draft(row:Entry?)=Bundle().apply {
     putString("title",row?.name ?: title.take(160))
     target(row)?.let { putLong("day",it.toEpochDay()) }
     putInt("minute",minute ?: row?.minuteOfDay ?: Policy.DEFAULT_MINUTE)
-    putInt("lead",lead ?: row?.leadDays ?: 0)
+    putInt("lead",effectiveLead(row))
     if(row!=null) putLong("revision",row.revision)
 }
 
@@ -152,7 +152,7 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operati
     val spoken=shared==null
     val name=chosen?.name ?: cmd.title
     val minute=cmd.minute ?: chosen?.minuteOfDay ?: Policy.DEFAULT_MINUTE
-    val lead=cmd.lead ?: chosen?.leadDays ?: 0
+    val lead=cmd.effectiveLead(chosen)
     val zone=ZoneId.systemDefault()
     val trigger=dest?.let { Policy.trigger(it,zone,lead,minute) }
     val complete=spoken && dest!=null && name.isNotBlank() && name.length<=160 &&
@@ -212,10 +212,14 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operati
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(name.take(160).ifEmpty { "Добавьте название в редакторе" },fontSize=19.sp,fontWeight=FontWeight.SemiBold)
                 if(name.length>160) Text("Проверьте сокращённое название.")
-                Text((dest?.format(formatDate) ?: "Укажите дату в редакторе")+" · "+timeLabel(minute),color=Blue,
+                Text("Срок: "+(dest?.format(formatDate) ?: "укажите дату в редакторе")+" · "+timeLabel(minute),color=Blue,
                     fontSize=18.sp,fontWeight=FontWeight.Medium)
-                if(trigger!=null && !trigger.isAfter(Instant.now())) Text("Время сигнала уже прошло. Уточните его в редакторе.")
-                else if(lead!=0 && trigger!=null) Text("Напомнить "+trigger.atZone(zone).format(formatDate)+" в "+timeLabel(minute))
+                if(trigger!=null) {
+                    val signal=trigger.atZone(zone)
+                    Text("Сигнал: "+signal.format(formatDate)+" · "+timeLabel(signal.hour*60+signal.minute)+
+                        if(lead==0) " (в день срока)" else "")
+                    if(!trigger.isAfter(Instant.now())) Text("Расчётное время сигнала уже прошло. Проверьте в редакторе: напоминание может сработать сразу после сохранения.")
+                } else Text("Сигнал: после выбора даты.")
                 if(complete) {
                     OutlinedButton(onClick={review(chosen?.id ?: 0L,draft())},enabled=!locked,
                         shape=ControlShape,border=controlBorder(!locked)) { Text("Изменить срок") }

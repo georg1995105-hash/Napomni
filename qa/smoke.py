@@ -127,7 +127,7 @@ def run():
     find("UpdateCheck")
     print("IN_APP_VOICE_DENIED_AND_CANCEL_OK")
     sent = shell("am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
-                 "--es", "android.intent.extra.TEXT", "'Shared завтра в 19:45'", "-p", PKG)
+                 "--es", "android.intent.extra.TEXT", "'Shared завтра в 19:45 за 0 дней'", "-p", PKG)
     assert "Status: ok" in sent, sent
     find("Из другого приложения")
     tap("Проверить")
