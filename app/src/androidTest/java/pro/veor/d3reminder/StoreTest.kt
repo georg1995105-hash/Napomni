@@ -71,6 +71,9 @@ class StoreTest {
                 val request=voiceRequest(false,listOf("личное название"))
                 assertTrue(request.getBooleanExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS,false))
                 assertFalse(request.hasExtra("android.speech.extra.BIASING_STRINGS"))
+                assertFalse(request.getBooleanExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true))
+                assertTrue(voiceRequest(true,emptyList()).getBooleanExtra(
+                    android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,false))
             } finally { speech.cancel() }
         }
     }

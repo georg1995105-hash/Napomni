@@ -23,7 +23,7 @@ internal fun voiceRequest(local:Boolean,hints:List<String>):Intent =
         putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ru-RU")
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,5)
-        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,local)
         if(local && Build.VERSION.SDK_INT>=33) {
             val words=listOf("напомни","перенеси","послезавтра","за три дня","через неделю")+
                 hints.take(25).map { it.take(80) }
@@ -36,7 +36,6 @@ internal class Dictation(private val context:Context) {
     private val handler=Handler(Looper.getMainLooper())
     private var recognizer:SpeechRecognizer?=null
     private var generation=0L
-    private var partial=""
     private var timeout:Runnable?=null
     var listening by mutableStateOf(false)
         private set
@@ -68,7 +67,6 @@ internal class Dictation(private val context:Context) {
         finishing=false
         level=0f
         live=""
-        partial=""
         runCatching { old?.cancel() }
         runCatching { old?.destroy() }
     }
@@ -83,6 +81,10 @@ internal class Dictation(private val context:Context) {
     fun stop() {
         if(!listening || finishing) return
         finishing=true
+        timeout?.let {
+            handler.removeCallbacks(it)
+            handler.postDelayed(it,6000)
+        }
         runCatching { recognizer?.stopListening() }
             .onFailure { cancel();message="Повторите фразу." }
     }
@@ -121,10 +123,10 @@ internal class Dictation(private val context:Context) {
         val listener=object:RecognitionListener {
             private fun active()=generation==attempt
             override fun onReadyForSpeech(params:Bundle?) {
-                if(active()) deadline(this,15000)
+                if(active() && !finishing) deadline(this,15000)
             }
             override fun onBeginningOfSpeech() {
-                if(active()) deadline(this,35000)
+                if(active() && !finishing) deadline(this,35000)
             }
             override fun onRmsChanged(rmsdB:Float) {
                 if(active() && rmsdB.isFinite()) level=max(level*.74f,((rmsdB+2f)/14f).coerceIn(0f,1f))
@@ -132,13 +134,13 @@ internal class Dictation(private val context:Context) {
             override fun onBufferReceived(buffer:ByteArray?) = Unit
             override fun onEvent(eventType:Int,params:Bundle?) = Unit
             override fun onEndOfSpeech() {
-                if(!active()) return
+                if(!active() || finishing) return
                 finishing=true
                 deadline(this,6000)
             }
             override fun onPartialResults(partialResults:Bundle?) {
                 if(!active()) return
-                speechChoices(partialResults).firstOrNull()?.let { live=it;partial=it }
+                speechChoices(partialResults).firstOrNull()?.let { live=it }
             }
             override fun onResults(results:Bundle?) {
                 if(!active()) return
@@ -149,7 +151,7 @@ internal class Dictation(private val context:Context) {
             }
             override fun onError(error:Int) {
                 if(!active()) return
-                val unfinished=partial
+                val unfinished=live
                 cancel()
                 if(error==SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     permissionDenied()

@@ -65,6 +65,7 @@ private fun Wave(session:Dictation) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operations:Map<String,OperationState>,
                            close:()->Unit,review:(Long,Bundle)->Unit) {
@@ -102,6 +103,10 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operati
     }
     fun speak(useService:Boolean=false) {
         if(locked || shared!=null || voice.listening || !resumed) return
+        phrase=""
+        choices=arrayListOf()
+        expanded=false
+        selected=null
         service=useService
         if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
             pending=true
@@ -112,7 +117,7 @@ internal fun CommandDialog(shared:String?,rows:List<Entry>,engine:Engine,operati
         if(firstLaunch) { firstLaunch=false;speak() }
         if(pending && !locked && shared==null) {
             pending=false
-            voice.start(service,rows.map { it.name }) { results ->
+            voice.start(service,rows.take(25).map { it.name }) { results ->
                 val heard=LocalDateTime.now()
                 spokenAt=heard.toString()
                 val ranked=rankSpeech(results,rows,heard)
