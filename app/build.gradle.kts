@@ -31,6 +31,8 @@ dependencies {
     implementation("com.google.crypto.tink:tink-android:1.16.0")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.work:work-runtime:2.10.1")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

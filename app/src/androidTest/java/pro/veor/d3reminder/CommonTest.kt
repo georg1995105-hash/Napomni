@@ -63,6 +63,13 @@ class CommonTest {
                     cloud[path]=buffer.readByteArray()
                     byteArrayOf()
                 }
+                "DELETE"->{
+                    val key=path.removeSuffix(".entry")
+                    cloud.remove(key+".entry")
+                    cloud.remove(key+".data")
+                    cloud[key+".gone"]=byteArrayOf(1)
+                    byteArrayOf()
+                }
                 "GET"->checkNotNull(cloud[path])
                 else->throw IOException()
             }
@@ -93,5 +100,17 @@ class CommonTest {
         assertEquals(3,phone.rows().size)
         assertTrue(phone.rows().any {it.text=="reply"})
         assertEquals(4,cloud.size)
+        tablet.removeEverywhere(item,true)
+        assertFalse(tablet.file(item).exists())
+        assertEquals(listOf(item.id),tablet.pending())
+        dav.sync(c,tablet){false}
+        assertTrue(tablet.pending().isEmpty())
+        assertFalse(cloud.keys.any { it.contains(item.id) && !it.endsWith(".gone") })
+        dav.sync(c,phone){false}
+        assertFalse(phone.file(item).exists())
+        assertFalse(phone.contains(item.id))
+        assertEquals(2,phone.rows().size)
+        dav.sync(c,tablet){false}
+        assertEquals(2,tablet.rows().size)
     }
 }

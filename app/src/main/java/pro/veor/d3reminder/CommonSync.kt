@@ -31,19 +31,44 @@ internal object CommonAccount {
         }.generateKey()
     }
     fun randomKey()=Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },Base64.NO_WRAP)
-    fun save(c:Context,url:String,user:String,password:String,secret:String){
+    fun save(c:Context,url:String,user:String,password:String,secret:String,pending:Boolean=false){
         val config=JSONObject().put("url",url.trim()).put("user",user.trim()).put("password",password).put("key",secret.trim())
         Dav(config)
         val enc=Cipher.getInstance("AES/GCM/NoPadding")
         enc.init(Cipher.ENCRYPT_MODE,key())
         val sealed=enc.iv+enc.doFinal(config.toString().toByteArray())
-        check(prefs(c).edit().putString("config",Base64.encodeToString(sealed,Base64.NO_WRAP)).commit())
+        check(prefs(c).edit().putString(if(pending)"pending" else "config",Base64.encodeToString(sealed,Base64.NO_WRAP)).commit())
     }
-    fun read(c:Context):JSONObject {
-        val raw=Base64.decode(checkNotNull(prefs(c).getString("config",null)),Base64.NO_WRAP)
+    fun read(c:Context,pending:Boolean=false):JSONObject {
+        val raw=Base64.decode(checkNotNull(prefs(c).getString(if(pending)"pending" else "config",null)),Base64.NO_WRAP)
         val dec=Cipher.getInstance("AES/GCM/NoPadding")
         dec.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,raw,0,12))
         return JSONObject(String(dec.doFinal(raw,12,raw.size-12),Charsets.UTF_8))
+    }
+    fun connect(c:Context,code:String){
+        val parts=code.trim().split("|")
+        require(parts.size==3 || parts.size==4)
+        val url=parts[1]
+        require(url.toHttpUrl().encodedPath.endsWith("/nap-feed-v1/"))
+        if(parts[0]=="NAP1" && parts.size==3){
+            val existing=runCatching {read(c,true)}.getOrNull()
+            if(existing==null || existing.getString("url")!=url)save(c,url,"feed",randomKey(),randomKey(),true)
+            val cfg=read(c,true)
+            val remote=Dav(cfg)
+            remote.activate(parts[2])
+            remote.list()
+            save(c,url,"feed",cfg.getString("password"),cfg.getString("key"))
+        }else{
+            require(parts[0]=="NAP2" && parts.size==4)
+            val cfg=JSONObject().put("url",url).put("user","feed").put("password",parts[2]).put("key",parts[3])
+            Dav(cfg).list()
+            save(c,url,"feed",parts[2],parts[3])
+        }
+        prefs(c).edit().remove("pending").apply()
+    }
+    fun deviceCode(c:Context):String{
+        val cfg=read(c)
+        return listOf("NAP2",cfg.getString("url"),cfg.getString("password"),cfg.getString("key")).joinToString("|")
     }
     fun clear(c:Context){
         prefs(c).edit().clear().apply()
@@ -89,6 +114,12 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         }
         return output.toByteArray()
     }
+    fun activate(ticket:String) {
+        require(ticket.matches(Regex("[A-Za-z0-9_-]{32}")))
+        call(request().url(base.newBuilder().addPathSegment("pair").build())
+            .header("X-Activation",ticket).post(ByteArray(0).toRequestBody())){}
+    }
+    private var gone=emptySet<String>()
     fun list():Set<String>{
         val body="""<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""
         var xml=""
@@ -96,6 +127,8 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
             xml=String(read(it,8388608),Charsets.UTF_8)
         }
         require(xml.contains("multistatus",true))
+        gone=Regex(prefix+"([0-9a-f-]{36})[.]gone").findAll(xml).map {it.groupValues[1]}
+            .filter { runCatching { java.util.UUID.fromString(it).toString()==it }.getOrDefault(false) }.toSet()
         return Regex(prefix+"([0-9a-f-]{36})[.]entry").findAll(xml).map { it.groupValues[1] }
             .filter { runCatching { java.util.UUID.fromString(it).toString()==it }.getOrDefault(false) }.toSet()
     }
@@ -115,10 +148,16 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         }
     }
     fun sync(c:Context,store:CommonStore,stopped:()->Boolean) {
+        for(id in store.pending()){
+            if(stopped())return
+            call(request("$id.entry").delete()){}
+            store.acknowledge(id)
+        }
         val remote=list()
+        for(row in store.rows())if(row.id in gone)store.removeEverywhere(row,false)
         for(id in remote){
             if(stopped())return
-            if(store.contains(id) || store.flag("hide"+id))continue
+            if(id in gone || store.removed(id) || store.contains(id) || store.flag("hide"+id))continue
             get("$id.entry"){ input->
                 val row=CommonItem.parse(id,read(input,524288))
                 store.mark("received"+id)
@@ -127,8 +166,9 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         }
         for(row in store.rows().sortedBy { it.size }){
             if(stopped())return
-            if(row.id in remote || store.flag("received"+row.id) || store.flag("hide"+row.id))continue
+            if(row.id in gone || store.removed(row.id) || row.id in remote || store.flag("received"+row.id) || store.flag("hide"+row.id))continue
             if(!row.isText)store.file(row).inputStream().use { put(c,row.id+".data",it) }
+            if(store.removed(row.id))continue
             put(c,row.id+".entry",row.bytes().inputStream())
         }
     }

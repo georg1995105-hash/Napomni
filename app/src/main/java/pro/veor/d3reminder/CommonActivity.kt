@@ -29,7 +29,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
@@ -154,8 +157,13 @@ private fun Intent.files():List<Uri> {
                 val infos=withContext(Dispatchers.IO){work.getWorkInfosForUniqueWork("common-sync").get()}
                 val current=infos.firstOrNull{!it.state.isFinished}
                 val signature=infos.joinToString { it.id.toString()+it.state }
-                if(signature!=seen){revision++;seen=signature}
+                if(signature!=seen){
+                    revision++;seen=signature
+                    if(selected?.let {store.removed(it.id)}==true)selected=null
+                }
+                val deleting=withContext(Dispatchers.IO){store.pending().isNotEmpty()}
                 status=when{
+                    deleting -> "Ожидает удаления с сервера"
                     current!=null && current.runAttemptCount>0 -> "Нет связи · повторим позже"
                     current!=null -> "Синхронизация…"
                     infos.any{it.state==androidx.work.WorkInfo.State.FAILED} -> "Ошибка синхронизации"
@@ -190,7 +198,7 @@ private fun Intent.files():List<Uri> {
         Column(Modifier.widthIn(max=760.dp).fillMaxSize().padding(horizontal=12.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){
                 Tool(Icons.Default.ArrowBack,"Назад",Color.White,close)
-                Column(Modifier.weight(1f).clickable { editing=true }.padding(vertical=3.dp)){
+                Column(Modifier.weight(1f).clickable { editing=true }.semantics { contentDescription=if(online)"Мои устройства" else "Подключить устройства" }.padding(vertical=3.dp)){
                     Text("Общее",fontSize=25.sp,fontWeight=FontWeight.Bold)
                     Text(if(online)status else "Подключить устройства",color=Sky,fontSize=12.sp,maxLines=2)
                 }
@@ -271,7 +279,7 @@ private fun Intent.files():List<Uri> {
         }
     }
     selected?.let { row->
-        Detail(row,store,{selected=null},{copy(row.text)},{selected=null;task {store.hide(row)}})
+        Detail(row,store,{selected=null},{copy(row.text)},{selected=null;task(true) {store.removeEverywhere(row,online)}})
     }
     if(editing)Connection(online){editing=false;online=CommonAccount.active(c)}
 }
@@ -330,6 +338,14 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
             c.startActivity(if(view)i else Intent.createChooser(i,"Поделиться"))
         }catch(e:Exception){Toast.makeText(c,"Нет подходящего приложения",Toast.LENGTH_SHORT).show()}
     }
+    var deleting by remember { mutableStateOf(false) }
+    if(deleting){
+        AlertDialog(onDismissRequest={deleting=false},title={Text("Удалить из общего?")},
+            text={Text("Файл или текст исчезнет из ленты и хранилища. Другие устройства удалят копию при синхронизации. Оригинал останется.")},
+            confirmButton={TextButton(onClick=remove){Text("Удалить везде")}},
+            dismissButton={TextButton(onClick={deleting=false}){Text("Отмена")}})
+        return
+    }
     Dialog(onDismissRequest=close){
         Surface(shape=Round,color=CardBg){
             Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())){
@@ -350,51 +366,72 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                     if(!row.isText || row.text.matches(Regex("https?://[^\\s]+")))TextButton(onClick={send(true)}){Text("Открыть")}
                     Tool(Icons.Default.Share,"Поделиться"){send(false)}
                 }
-                TextButton(onClick=remove){Text("Скрыть на этом устройстве",color=Secondary)}
+                TextButton(onClick={deleting=true}){Text("Удалить везде",color=Color(0xFFFFAAAA))}
             }
         }
     }
 }
 
+
 @Composable private fun Connection(online:Boolean,close:()->Unit){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
-    var url by remember { mutableStateOf("") }
-    var login by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest={if(!working)close()},title={Text("Общая лента")},text={
-        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(online)Text("Подключено через WebDAV. При отключении локальные файлы останутся на устройстве.")
-            else{
-                Text("Выберите отдельную папку WebDAV. Содержимое ленты будет загружено в неё в зашифрованном виде. На втором устройстве укажите ту же папку и ключ.",fontSize=14.sp)
-                OutlinedTextField(url,{url=it},label={Text("HTTPS-адрес папки")},singleLine=true)
-                OutlinedTextField(login,{login=it},label={Text("Логин")},singleLine=true)
-                OutlinedTextField(pass,{pass=it},label={Text("Пароль приложения")},singleLine=true,visualTransformation=PasswordVisualTransformation())
-                OutlinedTextField(secret,{secret=it},label={Text("Ключ ленты")},maxLines=3)
-                TextButton(onClick={secret=CommonAccount.randomKey()}){Text("Создать ключ для первой установки")}
-                Text("Сохраните ключ в безопасном месте до подключения.",fontSize=12.sp)
-                if(err.isNotEmpty())Text(err,color=MaterialTheme.colorScheme.error)
-                if(working)LinearProgressIndicator()
+    var show by remember { mutableStateOf(false) }
+    val scanner=rememberLauncherForActivityResult(ScanContract()){r->r.contents?.let {code=it.trim()}}
+    Dialog(onDismissRequest={if(!working)close()}){
+        val window=(androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        DisposableEffect(window){
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            onDispose{}
+        }
+        Surface(color=CardBg,shape=Round){
+            Column(Modifier.fillMaxWidth().padding(18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text(if(online)"Мои устройства" else "Подключить устройство",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=18.sp)
+                    Tool(Icons.Default.Close,"Закрыть"){if(!working)close()}
+                }
+                if(online){
+                    Text("Чтобы добавить устройство, откройте на нём «Общее» и отсканируйте этот QR. Он даёт доступ ко всей ленте. Не пересылайте его.")
+                    if(!show)Button(onClick={show=true}){Text("Показать QR")}
+                    else{
+                        val bitmap by produceState<ImageBitmap?>(null){
+                            value=withContext(Dispatchers.IO){
+                                runCatching {
+                                    val matrix=QRCodeWriter().encode(CommonAccount.deviceCode(c),BarcodeFormat.QR_CODE,640,640)
+                                    val pixels=IntArray(640*640){if(matrix[it%640,it/640])android.graphics.Color.BLACK else android.graphics.Color.WHITE}
+                                    android.graphics.Bitmap.createBitmap(pixels,640,640,android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+                                }.getOrNull()
+                            }
+                        }
+                        bitmap?.let {Image(it,"QR для второго устройства",Modifier.fillMaxWidth().aspectRatio(1f))}
+                    }
+                }else{
+                    Text("На первом устройстве вставьте код активации. На остальных сканируйте QR с подключённого устройства.",fontSize=14.sp)
+                    OutlinedTextField(code,{code=it.trim().take(1024)},label={Text("Код подключения")},maxLines=3,
+                        visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!working)
+                    OutlinedButton(enabled=!working,onClick={
+                        scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setOrientationLocked(false).setBeepEnabled(false).setPrompt("Наведите камеру на QR-код"))
+                    }){Text("Сканировать QR")}
+                    if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+                    if(working)LinearProgressIndicator()
+                    Button(enabled=!working && code.isNotBlank(),onClick={
+                        working=true
+                        scope.launch{
+                            try{
+                                val token=code
+                                withContext(Dispatchers.IO){CommonAccount.connect(c,token)}
+                                close()
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){error="Проверьте код и интернет. Для второго устройства используйте QR первого."}
+                            finally{working=false}
+                        }
+                    }){Text("Подключить")}
+                }
             }
         }
-    },confirmButton={
-        TextButton(enabled=!working,onClick={
-            if(online){CommonAccount.clear(c);close()}
-            else scope.launch {
-                working=true
-                try{
-                    val cfg=org.json.JSONObject().put("url",url.trim()).put("user",login.trim()).put("password",pass).put("key",secret.trim())
-                    withContext(Dispatchers.IO){
-                        Dav(cfg).list()
-                        CommonAccount.save(c,cfg.getString("url"),cfg.getString("user"),cfg.getString("password"),cfg.getString("key"))
-                    }
-                    close()
-                } catch(e:Exception){err="Проверьте адрес папки, доступ и ключ"}
-                finally{working=false}
-            }
-        }){Text(if(online)"Отключить" else "Подключить")}
-    },dismissButton={TextButton(enabled=!working,onClick=close){Text("Закрыть")}})
+    }
 }

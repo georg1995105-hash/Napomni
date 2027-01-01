@@ -45,7 +45,7 @@ internal class CommonStore(context:Context, space:String="common") {
     fun uri(row:CommonItem):Uri=FileProvider.getUriForFile(app,app.packageName+".common",file(row))
     fun rows()=metadata.listFiles().orEmpty().filter { it.extension=="json" }.mapNotNull { f ->
         runCatching { CommonItem.parse(f.nameWithoutExtension,f.readBytes()) }.getOrNull()
-    }.sortedByDescending { it.time }
+    }.filterNot { removed(it.id) }.sortedByDescending { it.time }
     fun flag(key:String)=prefs.getBoolean(key,false)
     fun mark(key:String,value:Boolean=true){ prefs.edit().putBoolean(key,value).apply() }
     fun contains(id:String)=meta(id).isFile
@@ -91,6 +91,16 @@ internal class CommonStore(context:Context, space:String="common") {
             }.getOrDefault("")
             write(row.copy(size=target.length(),thumb=thumb))
         } catch(e:Exception){ target.delete(); throw e }
+    }
+    private val deletes=File(root,"deleted").apply {mkdirs()}
+    fun removed(id:String)=File(deletes,id).isFile
+    fun pending()=deletes.listFiles().orEmpty().filter { it.length()>0 && !it.name.endsWith(".tmp") }.map {it.name}
+    @Synchronized fun removeEverywhere(row:CommonItem,send:Boolean) {
+        atomic(File(deletes,row.id)){if(send)it.write(1)}
+        hide(row)
+    }
+    fun acknowledge(id:String) {
+        atomic(File(deletes,id)){}
     }
     fun hide(row:CommonItem){
         mark("hide"+row.id)
