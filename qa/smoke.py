@@ -101,7 +101,7 @@ def run():
                             capture_output=True, text=True, timeout=90)
     print("UPDATE_RESULT", result.stdout, result.stderr, flush=True)
     assert result.returncode == 0 and "Success" in result.stdout
-    assert "versionCode=2 " in shell("dumpsys", "package", PKG)
+    assert "versionCode=3 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
     launch()
@@ -109,6 +109,23 @@ def run():
     print("INSTALL_OVER_WITH_DATA_OK")
     find("Голосовая команда")
     capture("week", "Голосовая команда")
+    # A refused mic must leave a usable app-owned screen with no external activity.
+    mic = "android.permission.RECORD_AUDIO"
+    shell("pm", "set-permission-flags", PKG, mic, "user-set", "user-fixed")
+    tap("Голосовая команда")
+    capture("voice-denied", "Настройки микрофона")
+    find("android.widget.EditText")
+    tap("Отмена")
+    find("UpdateCheck")
+    shell("pm", "clear-permission-flags", PKG, mic, "user-set", "user-fixed")
+    shell("pm", "grant", PKG, mic)
+    tap("Голосовая команда")
+    # The hosted emulator has no audio input or guaranteed Russian speech pack.
+    # Only the app's own cancel button can satisfy this package-scoped selector.
+    capture("voice", "Отмена")
+    tap("Отмена")
+    find("UpdateCheck")
+    print("IN_APP_VOICE_DENIED_AND_CANCEL_OK")
     sent = shell("am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
                  "--es", "android.intent.extra.TEXT", "'Shared завтра в 19:45'", "-p", PKG)
     assert "Status: ok" in sent, sent
