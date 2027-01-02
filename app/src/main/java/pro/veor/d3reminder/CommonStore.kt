@@ -72,11 +72,11 @@ internal class CommonStore(context:Context, space:String="common") {
     fun availableBytes() = (root.usableSpace - 16L * 1024 * 1024).coerceAtLeast(0L)
     fun local(row:CommonItem) = row.isText || file(row).let { it.isFile && it.length() == row.size }
     fun uri(row:CommonItem):Uri=FileProvider.getUriForFile(app,app.packageName+".common",file(row))
-    fun rows()=metadata.listFiles().orEmpty().filter { it.extension=="json" }.mapNotNull { f ->
+    fun rows()=synchronized(publication) { metadata.listFiles().orEmpty() }.filter { it.extension=="json" }.mapNotNull { f ->
         runCatching { CommonItem.parse(f.nameWithoutExtension,f.readBytes()) }.getOrNull()
     }.filterNot { removed(it.id) }.sortedByDescending { it.time }
     fun flag(key:String)=prefs.getBoolean(key,false)
-    fun mark(key:String,value:Boolean=true){ prefs.edit().putBoolean(key,value).apply() }
+    fun mark(key:String,value:Boolean=true) = synchronized(publication) { prefs.edit().putBoolean(key,value).apply() }
     fun contains(id:String)=meta(id).isFile
     fun canShow(row:CommonItem) = contains(row.id) && !removed(row.id)
     fun write(row:CommonItem) {
@@ -86,7 +86,7 @@ internal class CommonStore(context:Context, space:String="common") {
     }
     // Workers and the activity may hold separate CommonStore instances.
     // Keep network IO outside the lock and serialize only the commit with hide.
-    private companion object { val publication = Any() }
+    private companion object { val publication = Backup.gate }
     fun atomic(target:File,download:CommonItem? = null,body:(OutputStream)->Unit){
         val parent=checkNotNull(target.parentFile)
         parent.mkdirs()
@@ -158,11 +158,11 @@ internal class CommonStore(context:Context, space:String="common") {
     private val deletes=File(root,"deleted").apply {mkdirs()}
     fun removed(id:String)=File(deletes,id).isFile
     fun pending()=deletes.listFiles().orEmpty().filter { it.length()>0 && !it.name.endsWith(".tmp") }.map {it.name}
-    @Synchronized fun removeEverywhere(row:CommonItem,send:Boolean) {
+    fun removeEverywhere(row:CommonItem,send:Boolean) = synchronized(publication) {
         atomic(File(deletes,row.id)){if(send)it.write(1)}
         hide(row)
     }
-    fun acknowledge(id:String) {
+    fun acknowledge(id:String) = synchronized(publication) {
         atomic(File(deletes,id)){}
     }
     fun hide(row:CommonItem) = synchronized(publication) {

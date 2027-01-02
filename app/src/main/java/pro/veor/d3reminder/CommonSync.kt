@@ -31,13 +31,16 @@ internal object CommonAccount {
         }.generateKey()
     }
     fun randomKey()=Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },Base64.NO_WRAP)
-    fun save(c:Context,url:String,user:String,password:String,secret:String,pending:Boolean=false){
+    fun seal(url:String,user:String,password:String,secret:String):String {
         val config=JSONObject().put("url",url.trim()).put("user",user.trim()).put("password",password).put("key",secret.trim())
         Dav(config)
         val enc=Cipher.getInstance("AES/GCM/NoPadding")
         enc.init(Cipher.ENCRYPT_MODE,key())
         val sealed=enc.iv+enc.doFinal(config.toString().toByteArray())
-        check(prefs(c).edit().putString(if(pending)"pending" else "config",Base64.encodeToString(sealed,Base64.NO_WRAP)).commit())
+        return Base64.encodeToString(sealed,Base64.NO_WRAP)
+    }
+    fun save(c:Context,url:String,user:String,password:String,secret:String,pending:Boolean=false) = synchronized(Backup.gate) {
+        check(prefs(c).edit().putString(if(pending)"pending" else "config",seal(url,user,password,secret)).commit())
     }
     fun read(c:Context,pending:Boolean=false):JSONObject {
         val raw=Base64.decode(checkNotNull(prefs(c).getString(if(pending)"pending" else "config",null)),Base64.NO_WRAP)
@@ -77,7 +80,7 @@ internal object CommonAccount {
         val cfg=read(c)
         return listOf("NAP2",cfg.getString("url"),cfg.getString("password"),cfg.getString("key")).joinToString("|")
     }
-    fun clear(c:Context){
+    fun clear(c:Context) = synchronized(Backup.gate) {
         prefs(c).edit().clear().apply()
         WorkManager.getInstance(c).cancelUniqueWork("common-sync")
     }
@@ -106,7 +109,7 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS).writeTimeout(45,TimeUnit.SECONDS).build()
     private fun request(name:String="")=Request.Builder().url(if(name.isEmpty())base else base.newBuilder().addPathSegment(prefix+name).build())
         .header("Authorization",auth).header("Cache-Control","no-cache")
-    private fun call(req:Request.Builder,accept:(InputStream)->Unit){
+    private fun call(req:Request.Builder,accept:(InputStream)->Unit):Int {
         client.newCall(req.build()).execute().use { r ->
             val complete = when (r.request.method) {
                 "PROPFIND" -> r.code == 200 || r.code == 207
@@ -117,6 +120,7 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
             }
             if (!complete) throw IOException("HTTP " + r.code)
             checkNotNull(r.body).byteStream().use(accept)
+            return r.code
         }
     }
     private fun read(input:InputStream,max:Int):ByteArray {
@@ -139,7 +143,7 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
     fun list():Set<String>{
         val body="""<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""
         var xml=""
-        call(request().header("Depth","1").header("Content-Type","application/xml").method("PROPFIND",body.toRequestBody())) {
+        val code = call(request().header("Depth","1").header("Content-Type","application/xml").method("PROPFIND",body.toRequestBody())) {
             xml=String(read(it,8388608),Charsets.UTF_8)
         }
         // Only a resource href in this collection can represent a deletion.
@@ -156,6 +160,12 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         var flatAllowed = false
         var inResponse = false
         var inPropstat = false
+        // The original feed service sends HTTP 207 with DAV:response/href
+        // only. Never infer success for a partial or mixed WebDAV response.
+        var compact = false
+        var standard = false
+        var compactShape = code == 207 && base.encodedPath == "/nap-feed-v1/"
+        val feedFile = Regex("nap-[0-9a-f]{24}-([0-9a-f-]{36})[.](entry|gone)")
         var confirmed = false
         var hasHref = false
         val success = Regex("HTTP/[0-9]+([.][0-9]+)? 200( [^\\r\\n]*)?")
@@ -163,15 +173,33 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
             when (parser.nextToken()) {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
                 org.xmlpull.v1.XmlPullParser.DOCDECL -> throw IOException("Недопустимый XML")
+                org.xmlpull.v1.XmlPullParser.TEXT,
+                org.xmlpull.v1.XmlPullParser.CDSECT,
+                org.xmlpull.v1.XmlPullParser.ENTITY_REF -> {
+                    // href itself is consumed by nextText below. A status or
+                    // error as bare text is never a compact acknowledgement.
+                    if (!parser.text.isNullOrBlank()) compactShape = false
+                }
                 org.xmlpull.v1.XmlPullParser.END_TAG -> {
                     if (parser.depth == 3) inPropstat = false
                     if (parser.depth == 2 && inResponse) {
-                        require(confirmed && hasHref)
+                        require(hasHref)
+                        if (confirmed) standard = true else compact = true
+                        require(!compact || (compactShape && !standard))
                         inResponse = false
                     }
                     if (parser.depth == 1 && parser.name == "multistatus") rootClosed = true
                 }
                 org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                    if (compactShape) {
+                        compactShape = parser.namespace == "DAV:" && parser.attributeCount == 0 &&
+                            when (parser.depth) {
+                                1 -> parser.name == "multistatus"
+                                2 -> parser.name == "response"
+                                3 -> inResponse && parser.name == "href"
+                                else -> false
+                            }
+                    }
                     val dav = parser.namespace.isNullOrEmpty() || parser.namespace == "DAV:"
                     if (parser.depth == 1) {
                         require(!rootSeen && dav && parser.name == "multistatus")
@@ -204,7 +232,15 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                         require(flatAllowed && !structuredList && parser.namespace.isNullOrEmpty())
                         legacyList = true
                     }
-                    val url = base.resolve(parser.nextText().trim()) ?: continue
+                    val href = parser.nextText().trim()
+                    if (compactShape) {
+                        val resource = href.removePrefix(base.encodedPath)
+                        val match = feedFile.matchEntire(resource)
+                        val uuid = match?.groupValues?.get(1)
+                        compactShape = href.startsWith(base.encodedPath) && uuid != null &&
+                            runCatching { java.util.UUID.fromString(uuid).toString() }.getOrNull() == uuid
+                    }
+                    val url = base.resolve(href) ?: continue
                     val name = url.pathSegments.last()
                     val match = pattern.matchEntire(name) ?: continue
                     if (url != base.newBuilder().addPathSegment(name).build()) continue
@@ -214,6 +250,7 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                 }
             }
         }
+        require(!compact || (compactShape && !standard && !legacyList))
         require(rootSeen && rootClosed && deleted.none { it in entries })
         gone = deleted
         return entries
@@ -278,8 +315,9 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
 class CommonWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result {
         val c=applicationContext
-        if(!CommonAccount.active(c))return Result.success()
         return try{
+            Backup.recover(c)
+            if(!CommonAccount.active(c))return Result.failure()
             Dav(CommonAccount.read(c)).sync(c,CommonStore(c)){isStopped}
             if (isStopped) Result.failure() else Result.success()
         }catch(e:Exception){
@@ -290,9 +328,11 @@ class CommonWorker(c:Context,p:WorkerParameters):Worker(c,p){
 
 internal fun syncStatus(deleting: Boolean, activeAttempt: Int?, latest: WorkInfo.State?) = when {
     deleting -> "Ожидает удаления с сервера"
-    activeAttempt != null && activeAttempt > 0 -> "Нет связи · повторим позже"
-    activeAttempt != null -> "Синхронизация…"
+    latest == WorkInfo.State.RUNNING -> "Синхронизация…"
     latest == WorkInfo.State.FAILED -> "Ошибка синхронизации"
-    latest == WorkInfo.State.SUCCEEDED -> "Синхронизировано"
+    latest == WorkInfo.State.ENQUEUED && (activeAttempt ?: 0) > 0 -> "Сбой обмена · повторим позже"
+    latest == WorkInfo.State.ENQUEUED -> "Ожидает запуска или сети"
+    latest == WorkInfo.State.BLOCKED -> "Ожидает завершения обмена"
+    latest == WorkInfo.State.SUCCEEDED && activeAttempt == null -> "Синхронизировано"
     else -> "Синхронизация не подтверждена"
 }

@@ -85,6 +85,26 @@ internal class Engine private constructor(private val ctx: Context) {
             }
         }
     }
+    // Called from backup IO only. Serialize just the durable merge with other
+    // alarm mutations. Decryption and archive staging stay off this executor.
+    fun commitRestore(merge: () -> Int): Int {
+        val future = worker.submit(java.util.concurrent.Callable {
+            clock.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 180_000L, ticket(RECOVERY,3))
+            try { merge() } finally { refresh() }
+        })
+        // Do not release the publication gate while a submitted merge still owns
+        // the staged files, even if the submitting thread is interrupted.
+        var interrupted = false
+        try {
+            while (true) {
+                try { return future.get() }
+                catch (_: InterruptedException) { interrupted = true }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
     fun refresh(done: (() -> Unit)? = null, recovered:Boolean=false,scheduled:Boolean=false) = work(done,recovered,scheduled=scheduled)
     fun save(token:String,id: Long?, revision:Long?, name: String, date: LocalDate, lead:Int,
              minuteOfDay:Int=Policy.DEFAULT_MINUTE) {

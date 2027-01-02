@@ -108,6 +108,22 @@ private fun Intent.files():List<Uri> {
 @Composable internal fun Feed(share:Intent?,close:(()->Unit)?,switch:(()->Unit)?=null){
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val c=LocalContext.current
+    var recovered by remember { mutableStateOf<Boolean?>(null) }
+    var recoveryAttempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(recoveryAttempt) {
+        recovered = withContext(Dispatchers.IO) {
+            try { Backup.recover(c); true } catch (_:Exception) { false }
+        }
+    }
+    if (recovered != true) {
+        if (recovered == false) AlertDialog(
+            onDismissRequest={ close?.invoke() ?: switch?.invoke() },
+            text={Text("Не удалось завершить восстановление. Проверьте свободное место.")},
+            confirmButton={ TextButton(onClick={ recoveryAttempt++ }) { Text("Повторить") } },
+            dismissButton={ TextButton(onClick={ close?.invoke() ?: switch?.invoke() }) { Text("Назад") } }
+        )
+        return
+    }
     val store=remember { CommonStore(c) }
     var rows by remember { mutableStateOf(emptyList<CommonItem>()) }
     var selected by remember { mutableStateOf<CommonItem?>(null) }
@@ -264,8 +280,12 @@ private fun Intent.files():List<Uri> {
                 val deleting = withContext(Dispatchers.IO) { store.pending().isNotEmpty() }
                 val requested = CommonAccount.lastRequest(c)
                 val latest = infos.firstOrNull { it.id.toString() == requested }
-                val running = infos.firstOrNull { !it.state.isFinished }
-                status = syncStatus(deleting, running?.runAttemptCount, latest?.state)
+                // APPEND_OR_REPLACE also reports blocked successors and completed
+                // ancestors. Only the worker actually executing may show progress.
+                val active = infos.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING }
+                    ?: infos.firstOrNull { it.state == androidx.work.WorkInfo.State.ENQUEUED }
+                    ?: latest
+                status = syncStatus(deleting, active?.takeUnless { it.state.isFinished }?.runAttemptCount, active?.state)
                 revision++
                 if (selected?.let { store.removed(it.id) } == true) selected = null
             }
@@ -274,7 +294,7 @@ private fun Intent.files():List<Uri> {
     DisposableEffect(online){
         val life=(c as ComponentActivity).lifecycle
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event->
-            if(online && event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)CommonAccount.schedule(c)
+            if(online && !editing && event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)CommonAccount.schedule(c)
         }
         life.addObserver(observer)
         onDispose {life.removeObserver(observer)}
@@ -344,7 +364,7 @@ private fun Intent.files():List<Uri> {
                                 val size=if(group.size>1)" · "+group.size+" файла" else if(row.isText)"" else " · "+android.text.format.Formatter.formatShortFileSize(c,row.size)
                                 Text(row.device+" · "+whenText+size,Modifier.weight(1f),color=Secondary,fontSize=12.sp,maxLines=2)
                                 val saved=remember(epoch,row.id){store.flag("fav"+row.id)}
-                                Tool(Icons.Default.Star,"Закрепить",if(saved)Sky else Secondary.copy(alpha=.45f)){store.mark("fav"+row.id,!saved);revision++}
+                                Tool(Icons.Default.Star,"Закрепить",if(saved)Sky else Secondary.copy(alpha=.45f)){task { store.mark("fav"+row.id,!saved) }}
                                 Tool(Icons.Default.MoreVert,"Сведения",Secondary){open(row)}
                             }
                         }
@@ -534,7 +554,7 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                 try{
                     if(withContext(Dispatchers.IO){CommonAccount.sameFeed(c,scanned)}){
                         CommonAccount.schedule(c)
-                        Toast.makeText(c,"Устройства подключены к одной ленте",Toast.LENGTH_SHORT).show()
+                        Toast.makeText(c,"Код совпал. Обмен запрошен",Toast.LENGTH_SHORT).show()
                         close()
                     }else error="Это QR другой ленты. Текущая лента сохранена."
                 }catch(e:CancellationException){throw e}

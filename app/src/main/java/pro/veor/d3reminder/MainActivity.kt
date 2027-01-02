@@ -144,7 +144,9 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
             }
         }
     }
-    if(updates) UpdateDialog { updates=false }
+    var backup by rememberSaveable { mutableStateOf(false) }
+    if(updates) UpdateDialog(backup={ updates=false; backup=true }) { updates=false }
+    if(backup) BackupDialog { backup=false }
     var today by remember { mutableStateOf(LocalDate.now()) }
     LaunchedEffect(s) {
         while(true) {

@@ -84,7 +84,7 @@ def launch():
             print("RETRY_AFTER_REPLACEMENT", flush=True)
 
 
-def run():
+def run(backup_upgrade=False):
     assert shell("getprop", "ro.kernel.qemu") == "1" or shell("getprop", "ro.boot.qemu") == "1"
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
@@ -122,7 +122,7 @@ def run():
                             capture_output=True, text=True, timeout=90)
     print("UPDATE_RESULT", result.stdout, result.stderr, flush=True)
     assert result.returncode == 0 and "Success" in result.stdout
-    assert "versionCode=9 " in shell("dumpsys", "package", PKG)
+    assert "versionCode=10 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
     time.sleep(2)
@@ -130,6 +130,18 @@ def run():
     find("UpdateCheck")
     memory_sample("after")
     print("INSTALL_OVER_WITH_DATA_OK")
+    if backup_upgrade:
+        tap("Обновления")
+        tap("Резервная копия")
+        find("Создать копию")
+        find("Восстановить из файла")
+        tap("Создать копию")
+        find("Повторите пароль")
+        tap("Отмена")
+        tap("Закрыть")
+        find("UpdateCheck")
+        print("BACKUP_DIALOG_CANCEL_PRESERVED_REMINDER")
+        return
     capture("tabs", "Лента")
     tap("Лента")
     find("Прикрепить файл")
@@ -261,7 +273,8 @@ def run():
 
 
 try:
-    run()
+    import sys
+    run(sys.argv[1:] == ["--backup-upgrade"])
 except Exception:
     try:
         print(shell("logcat", "-d", "-s", "UpdateCheck:W")[-1500:])

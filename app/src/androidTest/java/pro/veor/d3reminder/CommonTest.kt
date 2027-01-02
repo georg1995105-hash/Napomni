@@ -70,6 +70,11 @@ class CommonTest {
         assertNotEquals("Синхронизировано", syncStatus(false, null, androidx.work.WorkInfo.State.CANCELLED))
         assertNotEquals("Синхронизировано", syncStatus(false, 1, success))
         assertNotEquals("Синхронизировано", syncStatus(true, null, success))
+        assertEquals("Синхронизация…", syncStatus(false, 1, androidx.work.WorkInfo.State.RUNNING))
+        for (state in listOf(androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.BLOCKED)) {
+            assertNotEquals("Синхронизация…", syncStatus(false, 0, state))
+            assertNotEquals("Синхронизировано", syncStatus(false, 1, state))
+        }
     }
 
     @Test fun encryptedTwoDevicesAndReconnect(){
@@ -113,6 +118,40 @@ class CommonTest {
         }.build()
         val cfg=JSONObject().put("url","https://example.invalid/feed/").put("user","qa")
             .put("password","synthetic").put("key",CommonAccount.randomKey())
+        val service = Dav(JSONObject(cfg.toString()).put("url","https://example.invalid/nap-feed-v1/"),client)
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(android.util.Base64.decode(cfg.getString("key"), android.util.Base64.NO_WRAP))
+            .take(12).joinToString("") { "%02x".format(it) }
+        val testId = UUID.randomUUID().toString()
+        val entry = "/nap-feed-v1/nap-$hash-$testId.entry"
+        val compact = """<multistatus xmlns="DAV:"><response><href>$entry</href></response></multistatus>"""
+        listing = compact
+        assertEquals(setOf(testId), service.list())
+        listCode = 200
+        assertTrue(runCatching { service.list() }.isFailure)
+        listCode = 207
+        for (bad in listOf(
+            compact.replace("/nap-feed-v1/", "/other/"),
+            compact.replace("</response>", "<propstat/></response>"),
+            compact.replace("</response>", "<status>HTTP/1.1 403 Forbidden</status></response>"),
+            compact.replace("</multistatus>", "<response><href>$entry</href><status>HTTP/1.1 200 OK</status></response></multistatus>"),
+            compact.replace("</href>", "</href><href>$entry</href>"),
+            compact.dropLast(4)
+        )) {
+            listing = bad
+            assertTrue(runCatching { service.list() }.isFailure)
+        }
+        val intact = CommonStore(c, UUID.randomUUID().toString())
+        val original = CommonItem(testId, 10L, "qa", "", "retain.bin", "application/octet-stream", 3)
+        intact.atomic(intact.file(original)) { it.write(byteArrayOf(1,2,3)) }
+        intact.write(original)
+        for (error in listOf("HTTP/1.1 403 Forbidden", "<![CDATA[Denied]]>")) {
+            listing = compact.replace(".entry", ".gone").replace("</response>", error + "</response>")
+            assertTrue(runCatching { service.sync(c, intact) { false } }.isFailure)
+            assertTrue(intact.canShow(original))
+            assertArrayEquals(byteArrayOf(1,2,3), intact.file(original).readBytes())
+        }
+        listing = null
         val phone=CommonStore(c,UUID.randomUUID().toString())
         val tablet=CommonStore(c,UUID.randomUUID().toString())
         val dav=Dav(cfg,client)

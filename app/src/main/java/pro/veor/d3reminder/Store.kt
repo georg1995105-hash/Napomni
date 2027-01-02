@@ -120,6 +120,61 @@ internal class Store(ctx: Context) : SQLiteOpenHelper(ctx, "deadlines.db", null,
         record(db,token,id,digest,cancelTag)
         Mutation(Verdict.APPLIED,id,cancelTag)
     }
+    // Transfer reminder state, never operation tokens or device notification IDs.
+    // Count occurrences so two intentionally identical reminders survive a move,
+    // yet importing the same snapshot again adds neither. Local outcomes win.
+    internal fun mergeBackup(imported: List<Entry>, token: String, publish: () -> Unit): Int = tx { db ->
+        fun Entry.identity() = copy(id = 0, outcome = Outcome.PENDING, revision = 1, generation = 1)
+        val current = list()
+        val available = current.groupingBy { it.identity() }.eachCount().toMutableMap()
+        val states = current.groupingBy { it.identity().copy(outcome = it.outcome) }.eachCount().toMutableMap()
+        // Match equal outcomes first. With one local pending reminder and an
+        // incoming posted + pending pair, keep the posted copy, not two alarms.
+        val unmatched = imported.filter { row ->
+            val key = row.identity()
+            val state = key.copy(outcome = row.outcome)
+            val exact = states[state] ?: 0
+            if (exact == 0) true else {
+                states[state] = exact - 1
+                available[key] = available.getValue(key) - 1
+                false
+            }
+        }
+        var inserted = 0
+        for (row in unmatched) {
+            val key = row.identity()
+            val n = available[key] ?: 0
+            if (n > 0) {
+                available[key] = n - 1
+                continue
+            }
+            // Normal creation rejects past dates. A previously saved date is
+            // historical data, including its original terminal outcome.
+            db.insertOrThrow("entry", null, ContentValues().apply {
+                put("name", row.name)
+                put("day", row.date.toEpochDay())
+                put("outcome", row.outcome.ordinal)
+                put("rev", row.revision)
+                put("lead", row.leadDays)
+                put("generation", row.generation)
+                put("minute", row.minuteOfDay)
+            })
+            inserted++
+        }
+        db.execSQL("CREATE TABLE IF NOT EXISTS backup_commit (slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL)")
+        db.execSQL("INSERT OR REPLACE INTO backup_commit(slot,token) VALUES(1,?)", arrayOf(token))
+        publish()
+        inserted
+    }
+
+    internal fun backupCommitted(token: String): Boolean {
+        val db = readableDatabase
+        if (!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_commit'", null)
+                .use { it.moveToFirst() }) return false
+        return db.rawQuery("SELECT 1 FROM backup_commit WHERE slot=1 AND token=?", arrayOf(token))
+            .use { it.moveToFirst() }
+    }
+
     fun probe(): Probe? = readableDatabase.rawQuery("SELECT at_ms,outcome FROM probe WHERE id=1",null).use { if(it.moveToFirst()) Probe(it.getLong(0),ProbeStatus.entries[it.getInt(1)]) else null }
     fun startProbe(at: Long):Boolean = tx { db ->
         if(probe()?.status==ProbeStatus.PENDING) return@tx false

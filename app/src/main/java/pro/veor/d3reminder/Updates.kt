@@ -213,7 +213,7 @@ private suspend fun download(ctx:Context,r:Release):File {
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun UpdateDialog(close:()->Unit) {
+internal fun UpdateDialog(backup:()->Unit,close:()->Unit) {
     val ctx=LocalContext.current
     val current=remember { ctx.packageManager.getPackageInfo(ctx.packageName,0).versionName.orEmpty() }
     val scope=rememberCoroutineScope()
@@ -265,6 +265,7 @@ internal fun UpdateDialog(close:()->Unit) {
                     finally { busy=false }
                 }
             }) { Text(if(available==null) "Проверить обновления" else "Установить") }
+            TextButton(enabled=!busy,onClick=backup,modifier=Modifier.fillMaxWidth()) { Text("Резервная копия") }
         }
     },confirmButton={TextButton(onClick=close){Text("Закрыть")}})
 }
