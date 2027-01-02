@@ -122,7 +122,7 @@ def run():
                             capture_output=True, text=True, timeout=90)
     print("UPDATE_RESULT", result.stdout, result.stderr, flush=True)
     assert result.returncode == 0 and "Success" in result.stdout
-    assert "versionCode=8 " in shell("dumpsys", "package", PKG)
+    assert "versionCode=9 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
     time.sleep(2)

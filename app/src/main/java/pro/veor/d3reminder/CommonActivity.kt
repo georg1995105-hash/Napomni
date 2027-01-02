@@ -520,13 +520,37 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
             finally{working=false}
         }
     }
-    val scanner=rememberLauncherForActivityResult(ScanContract()){r->r.contents?.let {code=it.trim()}}
-    Dialog(onDismissRequest={if(!working)close()}){
-        val window=(androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        DisposableEffect(window){
-            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            onDispose{}
+    val scanner=rememberLauncherForActivityResult(ScanContract()){result->
+        val scanned=result.contents?.trim() ?: return@rememberLauncherForActivityResult
+        show=false
+        if(scanned.length !in 1..1024){
+            error="Не удалось прочитать код подключения."
+        }else if(!online){
+            code=scanned
+            error=""
+        }else{
+            working=true
+            scope.launch {
+                try{
+                    if(withContext(Dispatchers.IO){CommonAccount.sameFeed(c,scanned)}){
+                        CommonAccount.schedule(c)
+                        Toast.makeText(c,"Устройства подключены к одной ленте",Toast.LENGTH_SHORT).show()
+                        close()
+                    }else error="Это QR другой ленты. Текущая лента сохранена."
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){error="Не удалось прочитать QR подключения."}
+                finally{working=false}
+            }
         }
+    }
+    fun scan(){
+        error=""
+        show=false
+        scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setOrientationLocked(false).setBeepEnabled(false).setPrompt("Наведите камеру на QR-код"))
+    }
+    Dialog(onDismissRequest={if(!working)close()},properties=androidx.compose.ui.window.DialogProperties(
+        securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn)){
         Surface(color=CardBg,contentColor=Bright,shape=Round){
             Column(Modifier.fillMaxWidth().padding(18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -534,8 +558,11 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                     Tool(Icons.Default.Close,"Закрыть"){if(!working)close()}
                 }
                 if(online){
-                    Text("Чтобы добавить устройство, откройте на нём «Ленту» и отсканируйте этот QR. Он даёт доступ ко всей ленте. Не пересылайте его.")
-                    if(!show)Button(onClick={show=true}){Text("Показать QR")}
+                    Text("На одном устройстве покажите QR, на другом отсканируйте его. Код даёт доступ ко всей ленте. Не пересылайте его.")
+                    OutlinedButton(enabled=!working,onClick={scan()}){Text("Сканировать QR")}
+                    if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+                    if(working)LinearProgressIndicator()
+                    if(!show)Button(enabled=!working,onClick={show=true;error=""}){Text("Показать QR")}
                     else{
                         val bitmap by produceState<ImageBitmap?>(null){
                             value=withContext(Dispatchers.IO){
@@ -553,10 +580,7 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                     OutlinedTextField(code,{code=it.trim().take(1024)},label={Text("Код подключения")},maxLines=3,
                         visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!working)
                     OutlinedButton(enabled=!working,onClick={activationFile.launch(arrayOf("text/plain"))}){Text("Выбрать файл активации")}
-                    OutlinedButton(enabled=!working,onClick={
-                        scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setOrientationLocked(false).setBeepEnabled(false).setPrompt("Наведите камеру на QR-код"))
-                    }){Text("Сканировать QR")}
+                    OutlinedButton(enabled=!working,onClick={scan()}){Text("Сканировать QR")}
                     if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
                     if(working)LinearProgressIndicator()
                     Button(enabled=!working && code.isNotBlank(),onClick={

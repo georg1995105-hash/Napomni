@@ -66,6 +66,13 @@ internal object CommonAccount {
         }
         prefs(c).edit().remove("pending").apply()
     }
+    // A configured device may re-scan its peer, but scanning must never send
+    // this feed's files or pending deletions to a different account.
+    fun sameFeed(c:Context,code:String):Boolean {
+        val scanned=code.trim()
+        if(scanned.length !in 1..1024 || !scanned.startsWith("NAP2|") || scanned.count { it=='|' }!=3)return false
+        return deviceCode(c)==scanned
+    }
     fun deviceCode(c:Context):String{
         val cfg=read(c)
         return listOf("NAP2",cfg.getString("url"),cfg.getString("password"),cfg.getString("key")).joinToString("|")
