@@ -27,8 +27,11 @@ internal class BackupJournal(private val c: Context, val work: File) {
     )
 
     private fun sync(dir: File) {
-        val fd = Os.open(dir.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_CLOEXEC, 0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
+        val fd = Os.open(dir.path, OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW, 0)
+        try {
+            check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
+            Os.fsync(fd)
+        } finally { Os.close(fd) }
     }
 
     private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
