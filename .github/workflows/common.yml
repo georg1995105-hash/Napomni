@@ -142,7 +142,7 @@ jobs:
           adb uninstall pro.veor.d3reminder.test
           adb uninstall pro.veor.d3reminder
           cd "$RUNNER_TEMP"
-          python3 -IB "$GITHUB_WORKSPACE/qa/smoke.py"
+          python3 -u -IB "$GITHUB_WORKSPACE/qa/smoke.py"
       - name: Unsigned APK for protected signing only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

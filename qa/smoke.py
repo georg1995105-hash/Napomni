@@ -60,8 +60,18 @@ def capture(name, label):
 
 
 def launch():
-    assert "Status: ok" in shell("am", "start", "-W", "-n", PKG + "/.MainActivity")
-    find("Настройки уведомлений")
+    for attempt in range(2):
+        result = shell("am", "start", "-W", "-n", PKG + "/.MainActivity")
+        print("LAUNCH", result, flush=True)
+        assert "Status: ok" in result
+        try:
+            find("Настройки уведомлений", limit=15)
+            return
+        except AssertionError:
+            crash = shell("logcat", "-b", "crash", "-d", "-t", "100")
+            if PKG in crash or attempt:
+                raise
+            print("RETRY_AFTER_REPLACEMENT", flush=True)
 
 
 def run():
@@ -104,6 +114,7 @@ def run():
     assert "versionCode=4 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
+    time.sleep(2)
     launch()
     find("UpdateCheck")
     print("INSTALL_OVER_WITH_DATA_OK")
@@ -200,6 +211,8 @@ try:
     run()
 except Exception:
     try:
+        print(shell("logcat", "-b", "crash", "-d", "-t", "130")[-14000:])
+        print(shell("dumpsys", "activity", "exit-info", PKG)[:2300])
         print(ET.tostring(screen(), encoding="unicode")[:16000])
     finally:
         raise
