@@ -144,6 +144,9 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         parser.setInput(StringReader(xml))
         var rootSeen = false
         var rootClosed = false
+        var legacyList = false
+        var structuredList = false
+        var flatAllowed = false
         var inResponse = false
         var inPropstat = false
         var confirmed = false
@@ -166,8 +169,11 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                     if (parser.depth == 1) {
                         require(!rootSeen && dav && parser.name == "multistatus")
                         rootSeen = true
+                        flatAllowed = parser.namespace.isNullOrEmpty()
                     }
                     if (parser.depth == 2 && dav && parser.name == "response") {
+                        require(!legacyList)
+                        structuredList = true
                         inResponse = true
                         confirmed = false
                         hasHref = false
@@ -187,7 +193,10 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                     if (inResponse) {
                         require(!hasHref)
                         hasHref = true
-                    } else require(parser.namespace.isNullOrEmpty())
+                    } else {
+                        require(flatAllowed && !structuredList && parser.namespace.isNullOrEmpty())
+                        legacyList = true
+                    }
                     val url = base.resolve(parser.nextText().trim()) ?: continue
                     val name = url.pathSegments.last()
                     val match = pattern.matchEntire(name) ?: continue

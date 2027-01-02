@@ -164,6 +164,16 @@ class CommonTest {
             <D:response><D:href>$gone</D:href></D:response></D:multistatus>"""
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         assertArrayEquals(bin, tablet.file(item).readBytes())
+        val validResponse = "<response><href>/feed/</href><status>HTTP/1.1 200 OK</status></response>"
+        val marker = "<href>$gone</href>"
+        for (mixed in listOf(marker + validResponse, validResponse + marker)) {
+            listing = "<multistatus>$mixed</multistatus>"
+            assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+            assertArrayEquals(bin, tablet.file(item).readBytes())
+        }
+        listing = """<D:multistatus xmlns:D="DAV:">$marker</D:multistatus>"""
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertArrayEquals(bin, tablet.file(item).readBytes())
         for (status in listOf("x 200", "HTTP/1.1 202 Accepted", "HTTP/1.1 207 Multi-Status")) {
             listing = "<multistatus><response><href>$gone</href><status>$status</status></response></multistatus>"
             assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
