@@ -122,7 +122,7 @@ def run():
                             capture_output=True, text=True, timeout=90)
     print("UPDATE_RESULT", result.stdout, result.stderr, flush=True)
     assert result.returncode == 0 and "Success" in result.stdout
-    assert "versionCode=7 " in shell("dumpsys", "package", PKG)
+    assert "versionCode=8 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
     time.sleep(2)
@@ -223,7 +223,20 @@ def run():
     capture("alarm", "Будильник")
     tap("Проверка через минуту")
     find("Проверка назначена")
-    find("Остановить", True, limit=105)
+    # The probe is an absolute instant. Rebuilding the calendar after a real
+    # time-zone broadcast must neither drop nor immediately fire that probe.
+    old_zone = shell("getprop", "persist.sys.timezone") or "Etc/UTC"
+    zone = "Europe/Paris" if old_zone != "Europe/Paris" else "Europe/Berlin"
+    shell("settings", "put", "global", "auto_time_zone", "0")
+    started = time.monotonic()
+    try:
+        shell("cmd", "alarm", "set-timezone", zone)
+        assert shell("getprop", "persist.sys.timezone") == zone
+        find("Остановить", True, limit=105)
+        assert time.monotonic() - started > 35
+        print("ALARM_SURVIVED_ZONE_CHANGE")
+    finally:
+        shell("cmd", "alarm", "set-timezone", old_zone)
     capture("ringing", "Остановить")
     tap("Остановить")
     find("Проверка через минуту")
