@@ -159,10 +159,20 @@ private fun latestFromApi(current:String):Release? {
 private fun PackageInfo.code()=if(Build.VERSION.SDK_INT>=28) longVersionCode else versionCode.toLong()
 
 @Suppress("DEPRECATION")
-private fun PackageInfo.trusted():Boolean {
+internal fun PackageInfo.trusted():Boolean {
     val signers=if(Build.VERSION.SDK_INT>=28) signingInfo?.apkContentsSigners else signatures
     val signer=signers?.singleOrNull() ?: return false
     return MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hex()==CERT
+}
+
+// Android 9, 10 and early 13 only collect archive certificates when
+// the legacy flag is present. Still require the current SigningInfo on 28+.
+@Suppress("DEPRECATION")
+internal fun archiveFlags(sdk: Int): Int = when {
+    sdk < 28 -> PackageManager.GET_SIGNATURES
+    sdk == 28 || sdk == 29 || sdk == 33 ->
+        PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+    else -> PackageManager.GET_SIGNING_CERTIFICATES
 }
 
 @Suppress("DEPRECATION")
@@ -191,7 +201,7 @@ private suspend fun download(ctx:Context,r:Release):File {
         file.inputStream().use { input ->
             copyChecked(input,null,r.bytes,r.digest) { job.ensureActive() }
         }
-        val next=pm.getPackageArchiveInfo(file.absolutePath,flags) ?: throw UpdateError("Android не распознал APK.")
+        val next=pm.getPackageArchiveInfo(file.absolutePath,archiveFlags(Build.VERSION.SDK_INT)) ?: throw UpdateError("Android не распознал APK.")
         checkUpdate(next.packageName==ctx.packageName && next.trusted(),"Пакет или подпись не совпадают. Установка отменена.")
         checkUpdate(next.code()>installed.code() && next.versionName==r.version,"Версия APK не подходит для обновления.")
         return file

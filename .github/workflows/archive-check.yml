@@ -1,0 +1,80 @@
+name: Napomni archive certificate compatibility
+on:
+  push:
+    branches: [qa/napomni-archive-20270102]
+concurrency:
+  group: napomni-archive-qa-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'georg1995105-hash/Napomni' && github.repository_id == '1519996546' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Confirm public repository and GitHub-hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1519996546 and .full_name=="georg1995105-hash/Napomni" and .owner.id==308118953 and .private==false and .visibility=="public"'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 20
+          persist-credentials: false
+      - name: Verify QA base and checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 00ed19dc08857a751665a654c475790789eb044b HEAD
+          if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
+          test -c /dev/kvm
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_SERIAL=emulator-5584" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+      - name: Prepare Gradle and one Android emulator
+        run: |
+          set -euo pipefail
+          if (( $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') < 25165824 )); then
+            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc
+          fi
+          curl --retry 3 -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.8.1-bin.zip
+          echo "dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-9.8.1/bin" >> "$GITHUB_PATH"
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          manager="$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+          if ! test -x "$manager"; then
+            if ! "$sdk" --install 'cmdline-tools;22.0' || ! test -x "$manager"; then
+              ANDROID_USER_HOME="$(mktemp -d)" "$sdk" --install 'cmdline-tools;22.0'
+            fi
+          fi
+          image="system-images;android-29;google_apis;x86_64"
+          "$sdk" --install emulator platform-tools 'platforms;android-37.1' 'build-tools;36.0.0' 'build-tools;35.0.0' "$image"
+          mkdir -p "$ANDROID_AVD_HOME" "$HOME/.android"
+          echo no | "$manager" create avd --name NapomniAPI29 --package "$image" --device pixel_6 --force
+          grep -Fx 'target=android-29' "$ANDROID_AVD_HOME/NapomniAPI29.ini"
+          grep -Fx 'image.sysdir.1=system-images/android-29/google_apis/x86_64/' "$ANDROID_AVD_HOME/NapomniAPI29.avd/config.ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Build debug and instrumentation APKs
+        run: gradle --max-workers=2 :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the Android 10 certificate path on an untrusted debug build
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd NapomniAPI29 -port 5584 -accel on -memory 3072 -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          ep=$!
+          trap 'timeout 6 adb emu kill >/dev/null 2>&1 || kill "$ep" || true' EXIT
+          timeout 150 adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk | grep -w 29
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          timeout 120 adb shell am instrument -w -e class pro.veor.d3reminder.UpdateArchiveTest pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/check.txt"
+          grep -F 'OK (2 tests)' "$RUNNER_TEMP/check.txt"
+          adb logcat -d -s ArchiveProof:I | grep -F 'api=29'
