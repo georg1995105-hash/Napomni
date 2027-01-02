@@ -50,7 +50,7 @@ internal fun validAssetUrl(url:URL):Boolean =
     url.protocol=="https" && url.host in setOf("release-assets.githubusercontent.com","objects.githubusercontent.com") &&
         url.port in setOf(-1,443) && url.userInfo==null && url.ref==null
 
-private class UpdateError(val reason:String):Exception()
+private class UpdateError(val reason:String,val limited:Boolean=false):Exception()
 private fun checkUpdate(ok:Boolean,message:String) { if(!ok) throw UpdateError(message) }
 
 private fun <T> readHttps(address:String,asset:Boolean,read:(InputStream)->T):T {
@@ -72,7 +72,7 @@ private fun <T> readHttps(address:String,asset:Boolean,read:(InputStream)->T):T 
                     require(validAssetUrl(target))
                     url=target
                 }
-                403,429 -> throw UpdateError("GitHub ограничил доступ. Повторите позже.")
+                403,429 -> throw UpdateError("GitHub ограничил доступ. Повторите позже.", limited=true)
                 else -> throw UpdateError("GitHub вернул ошибку $code. Повторите позже.")
             }
         } finally { conn.disconnect() }
@@ -99,7 +99,37 @@ internal fun copyChecked(input:InputStream,out:OutputStream?,size:Long,hash:Stri
     checkUpdate(count==size && sha.digest().hex()==hash,"Файл загружен не полностью или повреждён. Повторите загрузку.")
 }
 
+// The public redirect can confirm an up-to-date install, never authorize a download.
+private fun publicLatestVersion():String {
+    val endpoint=URL("https://github.com/$REPO/releases/latest")
+    val conn=endpoint.openConnection() as HttpsURLConnection
+    try {
+        conn.instanceFollowRedirects=false
+        conn.useCaches=false
+        conn.connectTimeout=12000
+        conn.readTimeout=12000
+        conn.setRequestProperty("User-Agent","Napomni-Android")
+        require(conn.responseCode in setOf(301,302,303,307,308))
+        val target=URL(endpoint,requireNotNull(conn.getHeaderField("Location"))).toExternalForm()
+        val prefix="https://github.com/$REPO/releases/tag/v"
+        require(target.startsWith(prefix))
+        return target.removePrefix(prefix)
+    } finally { conn.disconnect() }
+}
+
 internal fun latest(current:String):Release? {
+    try {
+        return latestFromApi(current)
+    } catch (failure:UpdateError) {
+        if(failure.limited && runCatching { !newerVersion(publicLatestVersion(),current) }.getOrDefault(false)) return null
+        throw failure
+    } catch (failure:java.io.IOException) {
+        if(runCatching { !newerVersion(publicLatestVersion(),current) }.getOrDefault(false)) return null
+        throw failure
+    }
+}
+
+private fun latestFromApi(current:String):Release? {
     val json=readHttps("https://api.github.com/repos/$REPO/releases/latest",false) { input ->
         val out=ByteArrayOutputStream()
         val buf=ByteArray(8192)
