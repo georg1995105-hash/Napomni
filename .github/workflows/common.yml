@@ -1,7 +1,7 @@
 name: Напомни · Общее 1.0.3 · QA
 on:
   push:
-    branches: [feature/napomni-common-103]
+    branches: [release/napomni-103-ab91b544]
 concurrency:
   group: napomni-common-qa-${{ github.ref }}
   cancel-in-progress: true
@@ -28,7 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 3a0003a40dded71d4ec2d9e1e65ef9f74cf3644f HEAD
+          test "$(git rev-parse HEAD~~)" = "ab91b54420b978b5eb126cbd587769586059daf2"
+          git diff --exit-code ab91b54420b978b5eb126cbd587769586059daf2 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
           if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
           test -c /dev/kvm
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
@@ -90,6 +91,7 @@ jobs:
           grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
           test "$(stat -c %s Napomni.apk)" -le 10485760
           grep -F "uses-permission: name='android.permission.RECORD_AUDIO'" badging.txt
+          grep '^uses-permission' badging.txt
           sha256sum Napomni.apk
           "$bt/aapt" dump badging previous.apk > previous.txt
           grep -F "package: name='pro.veor.d3reminder' versionCode='3' versionName='1.0.2'" previous.txt
