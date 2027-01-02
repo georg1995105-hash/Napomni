@@ -1,6 +1,9 @@
 package pro.veor.d3reminder
 
 import android.content.*
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.activity.result.PickVisualMediaRequest
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -113,7 +116,7 @@ private fun Intent.files():List<Uri> {
     var online by remember { mutableStateOf(CommonAccount.active(c)) }
     var status by remember { mutableStateOf("Обновление…") }
     var busy by remember { mutableStateOf(0) }
-    var input by rememberSaveable { mutableStateOf("") }
+    var input by rememberSaveable(stateSaver=TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var revision by remember { mutableIntStateOf(0) }
     val scope=rememberCoroutineScope()
     val listState=androidx.compose.foundation.lazy.rememberLazyListState()
@@ -156,12 +159,92 @@ private fun Intent.files():List<Uri> {
         message("Скопировано")
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){insert(it)}
+    var attachments by rememberSaveable { mutableStateOf(false) }
+    fun paste(){
+        val clip=runCatching { c.getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
+        if(clip==null || clip.itemCount==0){message("Буфер обмена пуст");return}
+        val items=(0 until clip.itemCount).map {clip.getItemAt(it)}
+        val values=items.mapNotNull { item->item.text?.toString() ?: item.uri?.takeIf {it.scheme in listOf("http","https")}?.toString() }
+        val uris=items.mapNotNull {it.uri?.takeIf {u->u.scheme=="content"}}
+        if(values.isEmpty() && uris.isEmpty()){message("В буфере нет текста или вложений");return}
+        if(values.isNotEmpty()){
+            val v=values.joinToString("\n")
+            val start=input.selection.min
+            val end=input.selection.max
+            if(v.length>100000-input.text.length+end-start){message("Слишком длинный текст");return}
+            input=TextFieldValue(input.text.replaceRange(start,end,v),TextRange(start+v.length))
+        }
+        if(uris.isNotEmpty())sharedFiles=ArrayList((sharedFiles+uris).distinct())
+    }
+    val gallery=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()){insert(it)}
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var movie by rememberSaveable { mutableStateOf(false) }
+    val captures=File(c.cacheDir,"feed-capture")
+    fun captureUri(file:File)=androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".common",file)
+    fun finishCapture(ok:Boolean){
+        val file=File(captures,pending?:return)
+        pending=null
+        if(!ok || file.length()==0L){
+            file.delete()
+            if(ok)message("Камера не сохранила файл")
+            return
+        }
+        task(true){try{store.addUri(captureUri(file))}finally{file.delete()}}
+    }
+    val photo=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){finishCapture(it)}
+    val video=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()){finishCapture(it)}
+    fun startCapture(){
+        try{
+            captures.mkdirs()
+            val file=File.createTempFile(if(movie)"VID_" else "IMG_",if(movie)".mp4" else ".jpg",captures)
+            pending=file.name
+            if(movie)video.launch(captureUri(file)) else photo.launch(captureUri(file))
+        }catch(e:Exception){finishCapture(false);message("Не удалось открыть камеру")}
+    }
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
+        if(it)startCapture() else message("Разрешите доступ к камере в настройках приложения")
+    }
+    fun camera(record:Boolean){
+        movie=record
+        if(c.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)startCapture()
+        else permission.launch(android.Manifest.permission.CAMERA)
+    }
+    if(attachments)Dialog(onDismissRequest={attachments=false}){
+        Surface(shape=Round,color=CardBg,contentColor=Bright){
+            Column(Modifier.fillMaxWidth().padding(12.dp).verticalScroll(rememberScrollState())){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("Прикрепить",Modifier.weight(1f).padding(start=12.dp),fontSize=20.sp,fontWeight=FontWeight.Bold)
+                    Tool(Icons.Default.Close,"Закрыть"){attachments=false}
+                }
+                listOf("Галерея","Камера","Записать видео","Файлы","Вставить").forEachIndexed { index,title->
+                    Surface(shape=RoundedCornerShape(14.dp),color=Base,contentColor=Bright,
+                        modifier=Modifier.fillMaxWidth().padding(vertical=3.dp),onClick={
+                            attachments=false
+                            try{
+                                when(index){
+                                    0->gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    1->camera(false)
+                                    2->camera(true)
+                                    3->picker.launch(arrayOf("*/*"))
+                                    else->paste()
+                                }
+                            }catch(e:Exception){message("Нет приложения для этого действия")}
+                        }){
+                        Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                            Text(title,Modifier.weight(1f),fontSize=17.sp)
+                            Icon(Icons.Default.KeyboardArrowRight,null,tint=Sky)
+                        }
+                    }
+                }
+            }
+        }
+    }
     LaunchedEffect(revision){rows=withContext(Dispatchers.IO){store.rows()}}
     LaunchedEffect(Unit){
         if(share!=null){
             val files=runCatching {share.files()}.getOrDefault(emptyList())
             if(files.isNotEmpty())sharedFiles=ArrayList(files)
-            else input=runCatching {share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(100000).orEmpty()}.getOrDefault("")
+            else input=runCatching {share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(100000).orEmpty()}.getOrDefault("").let { TextFieldValue(it,TextRange(it.length)) }
         }
     }
     LaunchedEffect(online){
@@ -273,10 +356,13 @@ private fun Intent.files():List<Uri> {
                 Tool(Icons.Default.Close,"Убрать вложения"){sharedFiles=arrayListOf()}
             }
             Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-                Tool(Icons.Default.Add,"Прикрепить файл"){picker.launch(arrayOf("*/*"))}
-                OutlinedTextField(input,{if(it.length<=100000)input=it},Modifier.weight(1f),maxLines=4,placeholder={Text("Текст или ссылка",maxLines=1,fontSize=14.sp)},shape=Round)
-                Tool(Icons.Default.Send,"Отправить",if(input.isBlank() && sharedFiles.isEmpty())Secondary else Sky){
-                    val v=input.trim()
+                Tool(Icons.Default.Add,"Прикрепить файл"){focus.clearFocus();attachments=true}
+                OutlinedTextField(input,{if(it.text.length<=100000)input=it},Modifier.weight(1f),maxLines=4,
+                    placeholder={Text("Текст или ссылка",maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)},
+                    trailingIcon=if(input.text.isEmpty()){{TextButton(onClick={paste()},contentPadding=PaddingValues(horizontal=8.dp)){Text("Вставить",color=Sky,fontSize=13.sp)}}}else null,
+                    shape=Round)
+                Tool(Icons.Default.Send,"Отправить",if(input.text.isBlank() && sharedFiles.isEmpty())Secondary else Sky){
+                    val v=input.text.trim()
                     val ready=busy==0
                     if(ready)focus.clearFocus()
                     if(sharedFiles.isNotEmpty() && ready){
@@ -287,7 +373,7 @@ private fun Intent.files():List<Uri> {
                         busy++
                         try{
                             withContext(Dispatchers.IO){store.text(v)}
-                            if(input.trim()==v)input=""
+                            if(input.text.trim()==v)input=TextFieldValue()
                             favorites=false;query="";revision++;listState.scrollToItem(0);CommonAccount.schedule(c)
                         }catch(e:Exception){message("Проверьте сохранение текста")}
                         finally{busy--}

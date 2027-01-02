@@ -1,1 +1,1 @@
-<paths><files-path name="items" path="common/items/"/></paths>
+<paths><files-path name="items" path="common/items/"/><cache-path name="camera" path="feed-capture/"/></paths>
