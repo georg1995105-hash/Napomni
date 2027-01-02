@@ -1,12 +1,13 @@
-name: Napomni QR pairing on a configured device
+name: Napomni mixed-version feed and encrypted backup
 on:
   push:
-    branches: [release/napomni-108-1b97626f-signed]
+    branches: [release/napomni-109-7d7b2bd8-signed]
 concurrency:
   group: napomni-common-qa-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   native:
     if: github.repository == 'georg1995105-hash/Napomni' && github.repository_id == '1519996546' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.run_attempt == 1
@@ -22,14 +23,14 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1519996546 and .full_name=="georg1995105-hash/Napomni" and .owner.id==308118953 and .private==false and .visibility=="public"'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 20
+          fetch-depth: 40
           persist-credentials: false
       - name: Verify QA base and checkout
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD~~)" = "1b97626f675aeb19a6ed5b5152ff8cb7872de8b5"
-          git diff --exit-code 1b97626f675aeb19a6ed5b5152ff8cb7872de8b5 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
+          test "$(git rev-parse HEAD~~)" = "7d7b2bd86a5dbb302de34595fde0a684a55f3694"
+          git diff --exit-code 7d7b2bd86a5dbb302de34595fde0a684a55f3694 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
           git merge-base --is-ancestor 00ed19dc08857a751665a654c475790789eb044b HEAD
           if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
           test -c /dev/kvm
@@ -62,6 +63,19 @@ jobs:
           grep -Fx 'target=android-37.2' "$ANDROID_AVD_HOME/NapomniAPI37.ini"
           grep -Fx 'image.sysdir.1=system-images/android-37.2/google_apis/x86_64/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Reuse the exact public 1.0.8 unsigned APK for the upgrade only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/53299707996" | jq -e '.head_sha=="b085c6ea0683f68159603414f46c9488058e5ad7" and .head_branch=="release/napomni-108-1b97626f-signed" and .run_attempt==1 and .conclusion=="success" and .workflow_id==477207213'
+          gh api "$repo/actions/artifacts/18466537758" | jq -e '.expired==false and .name=="napomni-108-unsigned" and .workflow_run.id==53299707996 and .digest=="sha256:3eb6380d39a478000d69d1aa6063726c66d746b5d221085a489e75d94bf57efc"'
+          cd "$RUNNER_TEMP"
+          gh api "$repo/actions/artifacts/18466537758/zip" > previous.zip
+          echo "3eb6380d39a478000d69d1aa6063726c66d746b5d221085a489e75d94bf57efc  previous.zip" | sha256sum -c -
+          unzip -p previous.zip Napomni.apk > previous.apk
+          echo "6aa41cf9bc73a154425ca3e3c567113b414bc049f75868ac2bfe402f19b1ad36  previous.apk" | sha256sum -c -
       - name: Create a disposable identity for this emulator only
         run: |
           set -euo pipefail
@@ -71,6 +85,7 @@ jobs:
       - name: Build the release and the focused pairing test
         run: |
           set -euo pipefail
+          python3 qa/prepare-exchange.py
           gradle --max-workers=2 :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
           gradle --stop
       - name: Verify package and signer layout with a disposable copy
@@ -81,7 +96,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$bt/zipalign" -c -P 16 4 Napomni.apk
           "$bt/aapt" dump badging Napomni.apk > badging.txt
-          grep -F "package: name='pro.veor.d3reminder' versionCode='9' versionName='1.0.8'" badging.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='10' versionName='1.0.9'" badging.txt
           grep -F "sdkVersion:'26'" badging.txt
           grep -F "uses-permission: name='android.permission.INTERNET'" badging.txt
           grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
@@ -92,12 +107,14 @@ jobs:
           function sign_emulator_apk {
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/guest.p12" --ks-pass pass:android --key-pass pass:android --ks-key-alias guest --v4-signing-enabled false --out "$2" "$1"
           }
+          sign_emulator_apk previous.apk old.apk
           sign_emulator_apk Napomni.apk new.apk
           rm "$RUNNER_TEMP/guest.p12"
-          for apk in new.apk; do
+          for apk in old.apk new.apk; do
             "$bt/apksigner" verify --print-certs "$apk" | grep 'Signer #1 certificate SHA-256 digest:' > "$apk.cert"
             sha256sum "$apk"
           done
+          cmp old.apk.cert new.apk.cert
           python3 - <<'PY'
           import hashlib, json, struct, zipfile
           def hdr(f,i):
@@ -116,7 +133,7 @@ jobs:
               print("NAPOMNI_SIGNER_LAYOUT",json.dumps(deltas,separators=(",",":")))
           PY
           if grep -F '6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' new.apk.cert; then exit 1; fi
-      - name: Exercise scanning from a configured feed without contacting any real account
+      - name: Offline QR exchange, backup and in-place upgrade on synthetic data only
         run: |
           set -euo pipefail
           sudo chmod a+rw /dev/kvm
@@ -142,12 +159,18 @@ jobs:
           adb shell pm grant pro.veor.d3reminder android.permission.POST_NOTIFICATIONS
           adb shell pm grant pro.veor.d3reminder android.permission.CAMERA
           sleep 3
-          adb shell am instrument -w -e class pro.veor.d3reminder.PairingUiTest,pro.veor.d3reminder.CommonTest#encryptedTwoDevicesAndReconnect pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pairing.txt"
-          grep -E "OK \([2-9][0-9]* tests\)" "$RUNNER_TEMP/pairing.txt"
+          adb shell am instrument -w -e class pro.veor.d3reminder.PairingUiTest,pro.veor.d3reminder.CommonTest#boundedCopyAndConfirmedProgress,pro.veor.d3reminder.CommonTest#encryptedTwoDevicesAndReconnect,pro.veor.d3reminder.ExchangeTest,pro.veor.d3reminder.BackupTest pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pairing.txt"
+          grep -E "OK \(6 tests\)" "$RUNNER_TEMP/pairing.txt"
+          # End the disposable debug fixture. The separate release upgrade
+          # below keeps its installation and the reminder created on 1.0.8.
+          adb uninstall pro.veor.d3reminder.test
+          adb uninstall pro.veor.d3reminder
+          cd "$RUNNER_TEMP"
+          python3 -u -IB "$GITHUB_WORKSPACE/qa/smoke.py" --backup-upgrade
       - name: Unsigned APK for protected signing only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: napomni-108-unsigned
+          name: napomni-109-unsigned
           path: ${{ runner.temp }}/Napomni.apk
           compression-level: 0
           if-no-files-found: error
