@@ -74,11 +74,13 @@ internal object CommonAccount {
         prefs(c).edit().clear().apply()
         WorkManager.getInstance(c).cancelUniqueWork("common-sync")
     }
-    fun schedule(c:Context){
+    fun lastRequest(c:Context) = prefs(c).getString("requestedWork", null)
+    @Synchronized fun schedule(c:Context){
         if(!active(c))return
         val req=OneTimeWorkRequest.Builder(CommonWorker::class.java)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
+        prefs(c).edit().putString("requestedWork", req.id.toString()).apply()
         WorkManager.getInstance(c).enqueueUniqueWork("common-sync",ExistingWorkPolicy.APPEND_OR_REPLACE,req)
     }
 }
@@ -126,16 +128,48 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         call(request().header("Depth","1").header("Content-Type","application/xml").method("PROPFIND",body.toRequestBody())) {
             xml=String(read(it,8388608),Charsets.UTF_8)
         }
-        require(xml.contains("multistatus",true))
-        gone=Regex(prefix+"([0-9a-f-]{36})[.]gone").findAll(xml).map {it.groupValues[1]}
-            .filter { runCatching { java.util.UUID.fromString(it).toString()==it }.getOrDefault(false) }.toSet()
-        return Regex(prefix+"([0-9a-f-]{36})[.]entry").findAll(xml).map { it.groupValues[1] }
-            .filter { runCatching { java.util.UUID.fromString(it).toString()==it }.getOrDefault(false) }.toSet()
+        // Only a resource href in this collection can represent a deletion.
+        // Never act on names inside comments, display names or incomplete XML.
+        val entries = mutableSetOf<String>()
+        val deleted = mutableSetOf<String>()
+        val pattern = Regex(prefix + "([0-9a-f-]{36})[.](entry|gone)")
+        val parser = android.util.Xml.newPullParser()
+        parser.setInput(StringReader(xml))
+        var rootSeen = false
+        var inResponse = false
+        while (true) {
+            when (parser.nextToken()) {
+                org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
+                org.xmlpull.v1.XmlPullParser.DOCDECL -> throw IOException("Недопустимый XML")
+                org.xmlpull.v1.XmlPullParser.END_TAG -> if (parser.depth == 2) inResponse = false
+                org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                    val dav = parser.namespace.isNullOrEmpty() || parser.namespace == "DAV:"
+                    if (parser.depth == 1) {
+                        require(!rootSeen && dav && parser.name == "multistatus")
+                        rootSeen = true
+                    }
+                    if (parser.depth == 2) inResponse = dav && parser.name == "response"
+                    if (!dav || parser.name != "href" ||
+                        !(parser.depth == 2 || (parser.depth == 3 && inResponse))) continue
+                    val url = base.resolve(parser.nextText().trim()) ?: continue
+                    val name = url.pathSegments.last()
+                    val match = pattern.matchEntire(name) ?: continue
+                    if (url != base.newBuilder().addPathSegment(name).build()) continue
+                    val id = match.groupValues[1]
+                    if (runCatching { java.util.UUID.fromString(id).toString() }.getOrNull() != id) continue
+                    if (match.groupValues[2] == "gone") deleted.add(id) else entries.add(id)
+                }
+            }
+        }
+        require(rootSeen && deleted.none { it in entries })
+        gone = deleted
+        return entries
     }
-    fun put(c:Context,name:String,input:InputStream){
+    fun put(c:Context,name:String,input:InputStream,size:Long){
+        require(size >= 0 && size <= (c.cacheDir.usableSpace - 16L * 1024 * 1024).coerceAtLeast(0L))
         val tmp=File.createTempFile("upload-", ".sealed",c.cacheDir)
         try {
-            tmp.outputStream().use { out->cipher.newEncryptingStream(out,name.toByteArray()).use { input.copyTo(it,65536) } }
+            tmp.outputStream().use { out->cipher.newEncryptingStream(out,name.toByteArray()).use { check(input.copyAttachment(it,size)==size) } }
             call(request(name).put(tmp.asRequestBody())){}
         } finally { tmp.delete() }
     }
@@ -143,8 +177,9 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         call(request(name).get()){ stream->cipher.newDecryptingStream(stream,name.toByteArray()).use(consume) }
     }
     fun fetch(row:CommonItem,store:CommonStore){
+        require(!row.isText && row.size <= store.availableBytes())
         store.atomic(store.file(row)){ destination->
-            get(row.id+".data"){ source->check(source.copyTo(destination,65536)==row.size) }
+            get(row.id+".data"){ source->check(source.copyAttachment(destination,row.size)==row.size) }
         }
     }
     fun sync(c:Context,store:CommonStore,stopped:()->Boolean) {
@@ -167,9 +202,10 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         for(row in store.rows().sortedBy { it.size }){
             if(stopped())return
             if(row.id in gone || store.removed(row.id) || row.id in remote || store.flag("received"+row.id) || store.flag("hide"+row.id))continue
-            if(!row.isText)store.file(row).inputStream().use { put(c,row.id+".data",it) }
+            if(!row.isText)store.file(row).inputStream().use { put(c,row.id+".data",it,row.size) }
             if(store.removed(row.id))continue
-            put(c,row.id+".entry",row.bytes().inputStream())
+            val bytes = row.bytes()
+            put(c,row.id+".entry",bytes.inputStream(),bytes.size.toLong())
         }
     }
 }
@@ -180,9 +216,18 @@ class CommonWorker(c:Context,p:WorkerParameters):Worker(c,p){
         if(!CommonAccount.active(c))return Result.success()
         return try{
             Dav(CommonAccount.read(c)).sync(c,CommonStore(c)){isStopped}
-            Result.success()
+            if (isStopped) Result.failure() else Result.success()
         }catch(e:Exception){
             if(runAttemptCount<3)Result.retry() else Result.failure()
         }
     }
+}
+
+internal fun syncStatus(deleting: Boolean, activeAttempt: Int?, latest: WorkInfo.State?) = when {
+    deleting -> "Ожидает удаления с сервера"
+    activeAttempt != null && activeAttempt > 0 -> "Нет связи · повторим позже"
+    activeAttempt != null -> "Синхронизация…"
+    latest == WorkInfo.State.FAILED -> "Ошибка синхронизации"
+    latest == WorkInfo.State.SUCCEEDED -> "Синхронизировано"
+    else -> "Синхронизация не подтверждена"
 }

@@ -49,14 +49,31 @@ class CommonTest {
         s.hide(f)
     }
 
+    @Test fun boundedCopyAndConfirmedProgress() {
+        val out = java.io.ByteArrayOutputStream()
+        val input = java.io.ByteArrayInputStream(ByteArray(200000))
+        assertTrue(runCatching { input.copyAttachment(out, 5) }.exceptionOrNull() is IOException)
+        assertEquals(199994, input.available())
+        assertEquals(0, out.size())
+        assertEquals(0L, byteArrayOf().inputStream().copyAttachment(out, 0))
+        assertEquals(65536L, ByteArray(65536).inputStream().copyAttachment(out, 65536))
+        val success = androidx.work.WorkInfo.State.SUCCEEDED
+        assertEquals("Синхронизировано", syncStatus(false, null, success))
+        assertNotEquals("Синхронизировано", syncStatus(false, null, null))
+        assertNotEquals("Синхронизировано", syncStatus(false, null, androidx.work.WorkInfo.State.CANCELLED))
+        assertNotEquals("Синхронизировано", syncStatus(false, 1, success))
+        assertNotEquals("Синхронизировано", syncStatus(true, null, success))
+    }
+
     @Test fun encryptedTwoDevicesAndReconnect(){
         val c:Context=InstrumentationRegistry.getInstrumentation().targetContext
         val cloud=mutableMapOf<String,ByteArray>()
+        var listing: String? = null
         val client=OkHttpClient.Builder().addInterceptor { chain->
             val req=chain.request()
             val path=req.url.encodedPath
             val out=when(req.method){
-                "PROPFIND"->("<multistatus>"+cloud.keys.joinToString(""){"<href>$it</href>"}+"</multistatus>").toByteArray()
+                "PROPFIND"->(listing ?: "<multistatus>"+cloud.keys.joinToString(""){"<href>$it</href>"}+"</multistatus>").toByteArray()
                 "PUT"->{
                     val buffer=okio.Buffer()
                     checkNotNull(req.body).writeTo(buffer)
@@ -93,6 +110,24 @@ class CommonTest {
         assertFalse(tablet.file(item).exists())
         dav.fetch(item,tablet)
         assertArrayEquals(bin,tablet.file(item).readBytes())
+        for (size in listOf(0L, item.size-1, item.size+1)) {
+            assertTrue(runCatching { dav.fetch(item.copy(size=size),tablet) }.isFailure)
+            assertArrayEquals(bin,tablet.file(item).readBytes())
+        }
+        assertFalse(tablet.local(item.copy(size=item.size+1)))
+        val path = cloud.keys.single { it.endsWith(item.id + ".entry") }
+        val gone = path.removeSuffix(".entry") + ".gone"
+        listing = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>$path</D:href>
+            <D:displayname>$gone</D:displayname></D:response>
+            <D:response><D:href>/other/${gone.substringAfterLast('/')}</D:href></D:response></D:multistatus>"""
+        dav.sync(c,tablet){false}
+        assertArrayEquals(bin, tablet.file(item).readBytes())
+        listing = "<multistatus><href>$gone</href><href>$path</href></multistatus>"
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        listing = "<multistatus><href>$gone</href>"
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertArrayEquals(bin, tablet.file(item).readBytes())
+        listing = null
         tablet.text("reply")
         dav.sync(c,tablet){false}
         dav.sync(c,phone){false}

@@ -146,7 +146,7 @@ private fun Intent.files():List<Uri> {
         }
     }
     fun open(row:CommonItem){
-        if(row.isText || store.file(row).isFile)selected=row
+        if(store.local(row))selected=row
         else if(online && busy==0)scope.launch {
             busy++
             try{
@@ -256,24 +256,14 @@ private fun Intent.files():List<Uri> {
     LaunchedEffect(online){
         if(online){
             val work=WorkManager.getInstance(c)
-            var seen=""
-            while(isActive){
-                val infos=withContext(Dispatchers.IO){work.getWorkInfosForUniqueWork("common-sync").get()}
-                val current=infos.firstOrNull{!it.state.isFinished}
-                val signature=infos.joinToString { it.id.toString()+it.state }
-                if(signature!=seen){
-                    revision++;seen=signature
-                    if(selected?.let {store.removed(it.id)}==true)selected=null
-                }
-                val deleting=withContext(Dispatchers.IO){store.pending().isNotEmpty()}
-                status=when{
-                    deleting -> "Ожидает удаления с сервера"
-                    current!=null && current.runAttemptCount>0 -> "Нет связи · повторим позже"
-                    current!=null -> "Синхронизация…"
-                    infos.any{it.state==androidx.work.WorkInfo.State.FAILED} -> "Ошибка синхронизации"
-                    else -> "Синхронизировано"
-                }
-                delay(2000)
+            work.getWorkInfosForUniqueWorkFlow("common-sync").collect { infos ->
+                val deleting = withContext(Dispatchers.IO) { store.pending().isNotEmpty() }
+                val requested = CommonAccount.lastRequest(c)
+                val latest = infos.firstOrNull { it.id.toString() == requested }
+                val running = infos.firstOrNull { !it.state.isFinished }
+                status = syncStatus(deleting, running?.runAttemptCount, latest?.state)
+                revision++
+                if (selected?.let { store.removed(it.id) } == true) selected = null
             }
         }
     }
@@ -320,7 +310,7 @@ private fun Intent.files():List<Uri> {
                 }
                 items(groups,key={it.first().id}){group->
                     val row=group.first()
-                    val local=row.isText||store.file(row).isFile
+                    val local=store.local(row)
                     Surface(Modifier.fillMaxWidth(),color=if(row.isText)Color(0xff1a2e45) else CardBg,contentColor=Bright,shape=Round){
                         Column(Modifier.padding(8.dp)){
                             if(group.size>1) {
@@ -330,7 +320,7 @@ private fun Intent.files():List<Uri> {
                                             val sub=if(index==0)listOf(entry) else group.drop(1)
                                             sub.forEach { child->
                                                 Box(Modifier.weight(1f)){
-                                                    Thumb(child,store,store.file(child).isFile,fill=true){open(child)}
+                                                    Thumb(child,store,store.local(child),fill=true){open(child)}
                                                 }
                                             }
                                         }

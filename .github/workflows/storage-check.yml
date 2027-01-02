@@ -1,0 +1,151 @@
+name: Napomni storage, DAV and alarm regression
+on:
+  push:
+    branches: [qa/napomni-durability-20270102]
+concurrency:
+  group: napomni-common-qa-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'georg1995105-hash/Napomni' && github.repository_id == '1519996546' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Confirm public repository and GitHub-hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1519996546 and .full_name=="georg1995105-hash/Napomni" and .owner.id==308118953 and .private==false and .visibility=="public"'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 20
+          persist-credentials: false
+      - name: Verify QA base and checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 00ed19dc08857a751665a654c475790789eb044b HEAD
+          if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
+          test -c /dev/kvm
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_SERIAL=emulator-5584" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+      - name: Prepare Gradle and one Android emulator
+        run: |
+          set -euo pipefail
+          if (( $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') < 25165824 )); then
+            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc
+          fi
+          curl --retry 3 -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.8.1-bin.zip
+          echo "dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-9.8.1/bin" >> "$GITHUB_PATH"
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          manager="$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+          if ! test -x "$manager"; then
+            if ! "$sdk" --install 'cmdline-tools;22.0' || ! test -x "$manager"; then
+              ANDROID_USER_HOME="$(mktemp -d)" "$sdk" --install 'cmdline-tools;22.0'
+            fi
+          fi
+          image="system-images;android-37.2;google_apis;x86_64"
+          "$sdk" --install emulator platform-tools 'platforms;android-37.1' 'build-tools;36.0.0' 'build-tools;35.0.0' "$image"
+          mkdir -p "$ANDROID_AVD_HOME" "$HOME/.android"
+          echo no | "$manager" create avd --name NapomniAPI37 --package "$image" --device pixel_6 --force
+          grep -Fx 'target=android-37.2' "$ANDROID_AVD_HOME/NapomniAPI37.ini"
+          grep -Fx 'image.sysdir.1=system-images/android-37.2/google_apis/x86_64/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Create a disposable identity for this emulator only
+        run: |
+          set -euo pipefail
+          umask 077
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$RUNNER_TEMP/guest.p12" -storepass android -keypass android -alias guest -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Napomni emulator only"
+          test -s "$RUNNER_TEMP/guest.p12"
+      - name: Build, lint and run focused unit checks
+        run: |
+          set -euo pipefail
+          gradle --max-workers=2 :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
+          mkdir "$RUNNER_TEMP/previous"
+          git archive 00ed19dc08857a751665a654c475790789eb044b | tar -x -C "$RUNNER_TEMP/previous"
+          gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -P 16 4 "$RUNNER_TEMP/previous/app/build/outputs/apk/release/app-release-unsigned.apk" "$RUNNER_TEMP/previous.apk"
+          gradle --max-workers=2 :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle --stop
+      - name: Verify package and sign both emulator copies with the same temporary key
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/zipalign" -f -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/Napomni.apk"
+          cd "$RUNNER_TEMP"
+          "$bt/zipalign" -c -P 16 4 Napomni.apk
+          "$bt/aapt" dump badging Napomni.apk > badging.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='7' versionName='1.0.6'" badging.txt
+          grep -F "sdkVersion:'26'" badging.txt
+          grep -F "uses-permission: name='android.permission.INTERNET'" badging.txt
+          grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
+          test "$(stat -c %s Napomni.apk)" -le 10485760
+          grep -F "uses-permission: name='android.permission.RECORD_AUDIO'" badging.txt
+          grep '^uses-permission' badging.txt
+          sha256sum Napomni.apk
+          "$bt/aapt" dump badging previous.apk > previous.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='7' versionName='1.0.6'" previous.txt
+          function sign_emulator_apk {
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/guest.p12" --ks-pass pass:android --key-pass pass:android --ks-key-alias guest --v4-signing-enabled false --out "$2" "$1"
+          }
+          sign_emulator_apk previous.apk old.apk
+          sign_emulator_apk Napomni.apk new.apk
+          rm "$RUNNER_TEMP/guest.p12"
+          for apk in old.apk new.apk; do
+            "$bt/apksigner" verify --print-certs "$apk" | grep 'Signer #1 certificate SHA-256 digest:' > "$apk.cert"
+            sha256sum "$apk"
+          done
+          cmp old.apk.cert new.apk.cert
+          python3 - <<'PY'
+          import hashlib, json, struct, zipfile
+          def hdr(f,i):
+              f.seek(i.header_offset); h=f.read(30)
+              n,e=struct.unpack_from("<HH",h,26)
+              return h,f.read(n),f.read(e)
+          with zipfile.ZipFile("Napomni.apk") as a, zipfile.ZipFile("new.apk") as b, open("Napomni.apk","rb") as af, open("new.apk","rb") as bf:
+              deltas=[]
+              for i in a.infolist():
+                  j=b.getinfo(i.filename)
+                  assert a.read(i)==b.read(j),i.filename
+                  x,y=hdr(af,i),hdr(bf,j)
+                  if x!=y or i.extra!=j.extra:
+                      deltas.append({"name":i.filename,"old_local_extra":x[2].hex(),"new_local_extra":y[2].hex(),"old_central_extra":i.extra.hex(),"new_central_extra":j.extra.hex(),"method":i.compress_type})
+              assert len(deltas)<=16
+              print("NAPOMNI_SIGNER_LAYOUT",json.dumps(deltas,separators=(",",":")))
+          PY
+          if grep -F '6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' new.apk.cert; then exit 1; fi
+      - name: Verify upgrade, saved reminder, alarm, dialogs and update check
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          adb start-server
+          sed -i -E 's/^hw.lcd.width *=.*/hw.lcd.width=720/;s/^hw.lcd.height *=.*/hw.lcd.height=1600/;s/^hw.lcd.density *=.*/hw.lcd.density=280/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
+          dns_args=()
+          if test -r /run/systemd/resolve/resolv.conf; then
+            dns=$(awk '$1=="nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127[.]/ {print $2; exit}' /run/systemd/resolve/resolv.conf)
+            if test -n "$dns"; then dns_args=(-dns-server "$dns"); fi
+          fi
+          "$ANDROID_HOME/emulator/emulator" "${dns_args[@]}" -avd NapomniAPI37 -port 5584 -accel on -memory 3072 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -camera-back emulated -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          ep=$!
+          trap 'timeout 6 adb emu kill >/dev/null 2>&1 || kill "$ep" || true' EXIT
+          timeout 150 adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell am instrument -w -e class pro.veor.d3reminder.StoreTest,pro.veor.d3reminder.CommonTest pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/store.txt"
+          grep -E 'OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/store.txt"
+          adb uninstall pro.veor.d3reminder.test
+          adb uninstall pro.veor.d3reminder
+          cd "$RUNNER_TEMP"
+          python3 -u -IB "$GITHUB_WORKSPACE/qa/smoke.py"

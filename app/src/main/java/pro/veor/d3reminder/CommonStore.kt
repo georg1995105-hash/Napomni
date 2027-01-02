@@ -34,6 +34,23 @@ internal data class CommonItem(val id:String, val time:Long, val device:String,
 
 private fun cleanName(s:String)=s.filterNot { it=='/' || it=='\\' || it.isISOControl() || it=='\u202e' }.trim().trim('.').take(150).trimEnd('.',' ')
 
+/** One bounded buffer for imports and authenticated downloads. Read through EOF
+ * even at the boundary, so the final encrypted segment must authenticate. */
+internal fun InputStream.copyAttachment(out: OutputStream, limit: Long): Long {
+    require(limit >= 0)
+    val buffer = ByteArray(65536)
+    var total = 0L
+    while (true) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+        val remaining = limit - total
+        val count = read(buffer, 0, if (remaining < buffer.size) remaining.toInt() + 1 else buffer.size)
+        if (count < 0) return total
+        if (count == 0 || count > remaining) throw IOException("Некорректный размер вложения")
+        out.write(buffer, 0, count)
+        total += count
+    }
+}
+
 internal class CommonStore(context:Context, space:String="common") {
     private val app=context.applicationContext
     private val root=File(app.filesDir,space)
@@ -42,6 +59,8 @@ internal class CommonStore(context:Context, space:String="common") {
     private val prefs=app.getSharedPreferences("feed_flags_"+space,Context.MODE_PRIVATE)
     private fun meta(id:String)=File(metadata,"$id.json")
     fun file(row:CommonItem)=File(File(dir,row.id),row.name)
+    fun availableBytes() = (root.usableSpace - 16L * 1024 * 1024).coerceAtLeast(0L)
+    fun local(row:CommonItem) = row.isText || file(row).let { it.isFile && it.length() == row.size }
     fun uri(row:CommonItem):Uri=FileProvider.getUriForFile(app,app.packageName+".common",file(row))
     fun rows()=metadata.listFiles().orEmpty().filter { it.extension=="json" }.mapNotNull { f ->
         runCatching { CommonItem.parse(f.nameWithoutExtension,f.readBytes()) }.getOrNull()
@@ -59,7 +78,12 @@ internal class CommonStore(context:Context, space:String="common") {
         parent.mkdirs()
         val tmp=File.createTempFile("part-", ".tmp",parent)
         try {
-            tmp.outputStream().buffered().use(body)
+            tmp.outputStream().use { file ->
+                val out = file.buffered()
+                body(out)
+                out.flush()
+                file.fd.sync()
+            }
             check(tmp.renameTo(target))
         } finally { tmp.delete() }
     }
@@ -82,7 +106,7 @@ internal class CommonStore(context:Context, space:String="common") {
             cleanName(name.orEmpty()).ifBlank { "Вложение" },cr.getType(uri)?.take(128)?:"application/octet-stream",0)
         val target=file(row)
         try {
-            atomic(target){ out->checkNotNull(cr.openInputStream(uri)).use { input->input.copyTo(out,65536) } }
+            atomic(target){ out->checkNotNull(cr.openInputStream(uri)).use { input->input.copyAttachment(out,availableBytes()) } }
             val thumb=if(!row.media)"" else runCatching {
                 val bitmap=preview(target,row.video,480) ?: return@runCatching ""
                 val bytes=ByteArrayOutputStream()
