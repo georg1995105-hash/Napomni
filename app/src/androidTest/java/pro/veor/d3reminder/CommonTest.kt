@@ -69,6 +69,8 @@ class CommonTest {
         val c:Context=InstrumentationRegistry.getInstrumentation().targetContext
         val cloud=mutableMapOf<String,ByteArray>()
         var listing: String? = null
+        var deleteCode = 200
+        var deletes = 0
         val client=OkHttpClient.Builder().addInterceptor { chain->
             val req=chain.request()
             val path=req.url.encodedPath
@@ -81,16 +83,19 @@ class CommonTest {
                     byteArrayOf()
                 }
                 "DELETE"->{
+                    deletes++
                     val key=path.removeSuffix(".entry")
-                    cloud.remove(key+".entry")
-                    cloud.remove(key+".data")
-                    cloud[key+".gone"]=byteArrayOf(1)
+                    if (deleteCode == 200) {
+                        cloud.remove(key+".entry")
+                        cloud.remove(key+".data")
+                        cloud[key+".gone"]=byteArrayOf(1)
+                    }
                     byteArrayOf()
                 }
                 "GET"->checkNotNull(cloud[path])
                 else->throw IOException()
             }
-            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(out.toResponseBody()).build()
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(if (req.method == "DELETE") deleteCode else 200).message("OK").body(out.toResponseBody()).build()
         }.build()
         val cfg=JSONObject().put("url","https://example.invalid/feed/").put("user","qa")
             .put("password","synthetic").put("key",CommonAccount.randomKey())
@@ -124,6 +129,10 @@ class CommonTest {
         assertArrayEquals(bin, tablet.file(item).readBytes())
         listing = "<multistatus><href>$gone</href><href>$path</href></multistatus>"
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        listing = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>$gone</D:href>
+            <D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"""
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertArrayEquals(bin, tablet.file(item).readBytes())
         listing = "<multistatus><href>$gone</href>"
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         assertArrayEquals(bin, tablet.file(item).readBytes())
@@ -138,7 +147,17 @@ class CommonTest {
         tablet.removeEverywhere(item,true)
         assertFalse(tablet.file(item).exists())
         assertEquals(listOf(item.id),tablet.pending())
+        for (code in listOf(202, 207)) {
+            deleteCode = code
+            assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+            assertEquals(listOf(item.id), tablet.pending())
+            assertTrue(cloud.containsKey(path))
+        }
+        deleteCode = 200
         dav.sync(c,tablet){false}
+        tablet.removeEverywhere(item, true)
+        dav.sync(c,tablet){false}
+        assertEquals(3, deletes)
         assertTrue(tablet.pending().isEmpty())
         assertFalse(cloud.keys.any { it.contains(item.id) && !it.endsWith(".gone") })
         dav.sync(c,phone){false}
@@ -147,5 +166,14 @@ class CommonTest {
         assertEquals(2,phone.rows().size)
         dav.sync(c,tablet){false}
         assertEquals(2,tablet.rows().size)
+
+        val broken = item.copy(id=UUID.randomUUID().toString(), size=1)
+        val valid = item.copy(id=UUID.randomUUID().toString(), size=3)
+        tablet.write(broken)
+        tablet.atomic(tablet.file(valid)){ it.write(byteArrayOf(1,2,3)) }
+        tablet.write(valid)
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertTrue(cloud.keys.any { it.endsWith(valid.id + ".entry") })
+        assertFalse(cloud.keys.any { it.contains(broken.id) })
     }
 }

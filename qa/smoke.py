@@ -53,10 +53,20 @@ def capture(name, label):
     assert any(PKG in line and "mCurrentFocus=" in line for line in shell("dumpsys", "window").splitlines())
     png = adb("exec-out", "screencap", "-p", binary=True)
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    hierarchy = ET.tostring(screen(), encoding="utf-8")
+    assert any(PKG in line and "mCurrentFocus=" in line for line in shell("dumpsys", "window").splitlines())
+    print("HIERARCHY_SHA256", name, hashlib.sha256(hierarchy).hexdigest())
     print("SCREEN", name, len(png), hashlib.sha256(png).hexdigest())
     data = base64.b64encode(png).decode()
     for pos in range(0, len(data), 6000):
         print("PNG", name, pos, data[pos:pos + 6000])
+
+
+def memory_sample(label):
+    output = shell("dumpsys", "meminfo", PKG)
+    value = re.search(r"TOTAL PSS:\s+(\d+)", output)
+    if value:
+        print("PSS_KIB", label, value[1], flush=True)
 
 
 def launch():
@@ -106,6 +116,7 @@ def run():
     find("Настройки уведомлений")
     find("UpdateCheck")
     assert "UpdateCheck" in ET.tostring(screen(), encoding="unicode")
+    memory_sample("before")
     shell("am", "force-stop", PKG)
     result = subprocess.run(["adb", "-s", "emulator-5584", "install", "-r", "-t", "new.apk"],
                             capture_output=True, text=True, timeout=90)
@@ -117,6 +128,7 @@ def run():
     time.sleep(2)
     launch()
     find("UpdateCheck")
+    memory_sample("after")
     print("INSTALL_OVER_WITH_DATA_OK")
     capture("tabs", "Лента")
     tap("Лента")

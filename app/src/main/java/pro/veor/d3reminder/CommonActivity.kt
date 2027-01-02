@@ -146,14 +146,17 @@ private fun Intent.files():List<Uri> {
         }
     }
     fun open(row:CommonItem){
-        if(store.local(row))selected=row
+        if (store.local(row) || (!online && store.file(row).isFile)) selected=row
         else if(online && busy==0)scope.launch {
             busy++
             try{
                 withContext(Dispatchers.IO){Dav(CommonAccount.read(c)).fetch(row,store)}
                 revision++;selected=row
             } catch(e:CancellationException){throw e}
-            catch(e:Exception){message("Не удалось загрузить. Повторите при подключении к сети.")}
+            catch(e:Exception){
+                if (store.file(row).isFile && !store.removed(row.id)) selected = row
+                message("Не удалось загрузить. Повторите при подключении к сети.")
+            }
             finally{busy--}
         }else if(!online)message("Подключите хранилище")
     }
@@ -433,6 +436,7 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
 @Composable private fun Detail(row:CommonItem,store:CommonStore,close:()->Unit,copy:()->Unit,remove:()->Unit){
     val c=LocalContext.current
     fun send(view:Boolean) {
+        if (!store.local(row)) return
         try {
             val i=Intent(if(view)Intent.ACTION_VIEW else Intent.ACTION_SEND)
             if(row.isText){
@@ -462,7 +466,9 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                     Text(row.name.ifEmpty {"Текст"},Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
                     Tool(Icons.Default.Close,"Закрыть"){close()}
                 }
+                val intact = store.local(row)
                 when {
+                    !intact -> Text("Локальная копия неполная. Повторите загрузку при подключении к сети.")
                     row.video->AndroidView(factory={ ctx->VideoView(ctx).apply {
                         setMediaController(android.widget.MediaController(ctx))
                         setVideoURI(store.uri(row));start()
@@ -470,7 +476,7 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                     row.media->Thumb(row,store,true,true){send(true)}
                     row.isText->androidx.compose.foundation.text.selection.SelectionContainer {Text(row.text)}
                 }
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                if (intact) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                     if(row.isText)TextButton(onClick=copy){Text("Копировать")}
                     if(!row.isText || row.text.matches(Regex("https?://[^\\s]+")))TextButton(onClick={send(true)}){Text("Открыть")}
                     Tool(Icons.Default.Share,"Поделиться"){send(false)}

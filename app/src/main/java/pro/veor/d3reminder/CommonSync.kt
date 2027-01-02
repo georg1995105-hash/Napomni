@@ -136,12 +136,16 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         val parser = android.util.Xml.newPullParser()
         parser.setInput(StringReader(xml))
         var rootSeen = false
+        var rootClosed = false
         var inResponse = false
         while (true) {
             when (parser.nextToken()) {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
                 org.xmlpull.v1.XmlPullParser.DOCDECL -> throw IOException("Недопустимый XML")
-                org.xmlpull.v1.XmlPullParser.END_TAG -> if (parser.depth == 2) inResponse = false
+                org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                    if (parser.depth == 2) inResponse = false
+                    if (parser.depth == 1 && parser.name == "multistatus") rootClosed = true
+                }
                 org.xmlpull.v1.XmlPullParser.START_TAG -> {
                     val dav = parser.namespace.isNullOrEmpty() || parser.namespace == "DAV:"
                     if (parser.depth == 1) {
@@ -149,6 +153,11 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                         rootSeen = true
                     }
                     if (parser.depth == 2) inResponse = dav && parser.name == "response"
+                    if (dav && parser.name == "status") {
+                        val code = parser.nextText().trim().split(Regex("\\s+"), limit = 3)
+                            .getOrNull(1)?.toIntOrNull() ?: throw IOException("Некорректный статус DAV")
+                        if (code !in 200..299) throw IOException("DAV $code")
+                    }
                     if (!dav || parser.name != "href" ||
                         !(parser.depth == 2 || (parser.depth == 3 && inResponse))) continue
                     val url = base.resolve(parser.nextText().trim()) ?: continue
@@ -161,7 +170,7 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                 }
             }
         }
-        require(rootSeen && deleted.none { it in entries })
+        require(rootSeen && rootClosed && deleted.none { it in entries })
         gone = deleted
         return entries
     }
@@ -183,12 +192,18 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         }
     }
     fun sync(c:Context,store:CommonStore,stopped:()->Boolean) {
-        for(id in store.pending()){
-            if(stopped())return
-            call(request("$id.entry").delete()){}
-            store.acknowledge(id)
+        val pending = store.pending()
+        var remote = list()
+        val unconfirmed = pending.filterNot { it in gone }
+        for (id in unconfirmed) {
+            if (stopped()) return
+            call(request("$id.entry").delete()) {}
         }
-        val remote=list()
+        if (unconfirmed.isNotEmpty()) remote = list()
+        // 202 or 207 alone cannot prove completion. A lost response must
+        // not cause a second deletion once the durable marker is visible.
+        for (id in pending) if (id in gone) store.acknowledge(id)
+        var incomplete = pending.any { it !in gone }
         for(row in store.rows())if(row.id in gone)store.removeEverywhere(row,false)
         for(id in remote){
             if(stopped())return
@@ -202,11 +217,16 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         for(row in store.rows().sortedBy { it.size }){
             if(stopped())return
             if(row.id in gone || store.removed(row.id) || row.id in remote || store.flag("received"+row.id) || store.flag("hide"+row.id))continue
+            if (!store.local(row)) {
+                incomplete = true
+                continue
+            }
             if(!row.isText)store.file(row).inputStream().use { put(c,row.id+".data",it,row.size) }
             if(store.removed(row.id))continue
             val bytes = row.bytes()
             put(c,row.id+".entry",bytes.inputStream(),bytes.size.toLong())
         }
+        if (incomplete) throw IOException("Не все изменения подтверждены")
     }
 }
 
