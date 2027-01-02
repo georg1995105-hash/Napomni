@@ -40,6 +40,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.work.WorkManager
 import kotlinx.coroutines.*
@@ -102,6 +104,7 @@ private fun Intent.files():List<Uri> {
     IconButton(onClick=click){Icon(icon,label,tint=color)}
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun Feed(share:Intent?,close:(()->Unit)?,switch:(()->Unit)?=null){
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val c=LocalContext.current
@@ -209,31 +212,34 @@ private fun Intent.files():List<Uri> {
         if(c.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)startCapture()
         else permission.launch(android.Manifest.permission.CAMERA)
     }
-    if(attachments)Dialog(onDismissRequest={attachments=false}){
-        Surface(shape=Round,color=CardBg,contentColor=Bright){
-            Column(Modifier.fillMaxWidth().padding(12.dp).verticalScroll(rememberScrollState())){
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Text("Прикрепить",Modifier.weight(1f).padding(start=12.dp),fontSize=20.sp,fontWeight=FontWeight.Bold)
-                    Tool(Icons.Default.Close,"Закрыть"){attachments=false}
-                }
-                listOf("Галерея","Камера","Записать видео","Файлы","Вставить").forEachIndexed { index,title->
-                    Surface(shape=RoundedCornerShape(14.dp),color=Base,contentColor=Bright,
-                        modifier=Modifier.fillMaxWidth().padding(vertical=3.dp),onClick={
+    if(attachments) ModalBottomSheet(
+        onDismissRequest={attachments=false},
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        containerColor=CardBg, contentColor=Bright,
+        shape=RoundedCornerShape(topStart=24.dp,topEnd=24.dp)
+    ){
+        Column(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,bottom=20.dp)){
+            Text("Прикрепить",Modifier.padding(start=8.dp,bottom=12.dp),fontSize=18.sp,fontWeight=FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                listOf("Галерея" to R.drawable.feed_photo,"Камера" to R.drawable.feed_camera,
+                    "Видео" to R.drawable.feed_video,"Файлы" to R.drawable.feed_folder).forEachIndexed { index,(title,res)->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .clickable(role=Role.Button){
                             attachments=false
-                            try{
+                            try {
                                 when(index){
                                     0->gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                                     1->camera(false)
                                     2->camera(true)
                                     3->picker.launch(arrayOf("*/*"))
-                                    else->paste()
                                 }
                             }catch(e:Exception){message("Нет приложения для этого действия")}
-                        }){
-                        Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text(title,Modifier.weight(1f),fontSize=17.sp)
-                            Icon(Icons.Default.KeyboardArrowRight,null,tint=Sky)
+                        }.padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        Box(Modifier.size(44.dp).background(Base,RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){
+                            Icon(painterResource(res),null,Modifier.size(22.dp),tint=Sky)
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Text(title,fontSize=13.sp,lineHeight=17.sp,maxLines=2,textAlign=TextAlign.Center)
                     }
                 }
             }
@@ -359,7 +365,11 @@ private fun Intent.files():List<Uri> {
                 Tool(Icons.Default.Add,"Прикрепить файл"){focus.clearFocus();attachments=true}
                 OutlinedTextField(input,{if(it.text.length<=100000)input=it},Modifier.weight(1f),maxLines=4,
                     placeholder={Text("Текст или ссылка",maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)},
-                    trailingIcon=if(input.text.isEmpty()){{TextButton(onClick={paste()},contentPadding=PaddingValues(horizontal=8.dp)){Text("Вставить",color=Sky,fontSize=13.sp)}}}else null,
+                    trailingIcon={
+                        IconButton(onClick={paste()},modifier=Modifier.size(48.dp)){
+                            Icon(painterResource(R.drawable.feed_paste),"Вставить",Modifier.size(20.dp),tint=Sky)
+                        }
+                    },
                     shape=Round)
                 Tool(Icons.Default.Send,"Отправить",if(input.text.isBlank() && sharedFiles.isEmpty())Secondary else Sky){
                     val v=input.text.trim()

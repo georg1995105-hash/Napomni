@@ -111,7 +111,7 @@ def run():
                             capture_output=True, text=True, timeout=90)
     print("UPDATE_RESULT", result.stdout, result.stderr, flush=True)
     assert result.returncode == 0 and "Success" in result.stdout
-    assert "versionCode=6 " in shell("dumpsys", "package", PKG)
+    assert "versionCode=7 " in shell("dumpsys", "package", PKG)
     installed = shell("pm", "path", PKG).removeprefix("package:")
     assert shell("sha256sum", installed).split()[0] == hashlib.sha256(pathlib.Path("new.apk").read_bytes()).hexdigest()
     time.sleep(2)
@@ -130,16 +130,21 @@ def run():
     assert find("android.widget.EditText").get("text") == "SharedFeed103"
     print("PASTE_OK")
     shell("pm", "grant", PKG, "android.permission.CAMERA")
-    for action in ("Галерея", "Файлы", "Камера", "Записать видео"):
+    for action in ("Галерея", "Файлы", "Камера", "Видео"):
         tap("Прикрепить файл")
         if action == "Галерея":
             capture("attachments", "Камера")
+            labels = ("Галерея","Камера","Видео","Файлы")
+            bounds = [list(map(int,re.findall(r"\d+", find(v,True).get("bounds")))) for v in labels]
+            assert all(bounds[i][2] <= bounds[i+1][0] for i in range(3)), bounds
+            assert len({b[1] for b in bounds})==1 and bounds[0][1] > 800, bounds
+            print("BOTTOM_ACTIONS_IN_ORDER",bounds)
         tap(action)
         time.sleep(2)
         top = next((ln for ln in shell("dumpsys", "activity", "activities").splitlines() if "mResumedActivity" in ln or "topResumedActivity" in ln), "")
         print("EXTERNAL", action, top[:240], flush=True)
         if not top or PKG in top:
-            assert action in ("Камера","Записать видео") and "No activity found" in shell("cmd","package","resolve-activity","--brief","-a","android.media.action.IMAGE_CAPTURE" if action=="Камера" else "android.media.action.VIDEO_CAPTURE"), top
+            assert action in ("Камера","Видео") and "No activity found" in shell("cmd","package","resolve-activity","--brief","-a","android.media.action.IMAGE_CAPTURE" if action=="Камера" else "android.media.action.VIDEO_CAPTURE"), top
         else:
             for _ in range(5):
                 shell("input","keyevent","KEYCODE_BACK")
