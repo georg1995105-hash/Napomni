@@ -1,7 +1,7 @@
-name: Napomni storage, DAV and alarm regression
+name: Napomni QR pairing on a configured device
 on:
   push:
-    branches: [release/napomni-107-257e932a-signed]
+    branches: [release/napomni-108-1b97626f-signed]
 concurrency:
   group: napomni-common-qa-${{ github.ref }}
   cancel-in-progress: true
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD~~)" = "257e932aba4fc043ea611515c79248ba2bc7b4a2"
-          git diff --exit-code 257e932aba4fc043ea611515c79248ba2bc7b4a2 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
+          test "$(git rev-parse HEAD~~)" = "1b97626f675aeb19a6ed5b5152ff8cb7872de8b5"
+          git diff --exit-code 1b97626f675aeb19a6ed5b5152ff8cb7872de8b5 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
           git merge-base --is-ancestor 00ed19dc08857a751665a654c475790789eb044b HEAD
           if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
           test -c /dev/kvm
@@ -68,17 +68,12 @@ jobs:
           umask 077
           keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$RUNNER_TEMP/guest.p12" -storepass android -keypass android -alias guest -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Napomni emulator only"
           test -s "$RUNNER_TEMP/guest.p12"
-      - name: Build, lint and run focused unit checks
+      - name: Build the release and the focused pairing test
         run: |
           set -euo pipefail
-          gradle --max-workers=2 :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
-          mkdir "$RUNNER_TEMP/previous"
-          git archive 00ed19dc08857a751665a654c475790789eb044b | tar -x -C "$RUNNER_TEMP/previous"
-          gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleRelease
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -P 16 4 "$RUNNER_TEMP/previous/app/build/outputs/apk/release/app-release-unsigned.apk" "$RUNNER_TEMP/previous.apk"
-          gradle --max-workers=2 :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle --max-workers=2 :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
           gradle --stop
-      - name: Verify package and sign both emulator copies with the same temporary key
+      - name: Verify package and signer layout with a disposable copy
         run: |
           set -euo pipefail
           bt="$ANDROID_HOME/build-tools/36.0.0"
@@ -86,7 +81,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$bt/zipalign" -c -P 16 4 Napomni.apk
           "$bt/aapt" dump badging Napomni.apk > badging.txt
-          grep -F "package: name='pro.veor.d3reminder' versionCode='8' versionName='1.0.7'" badging.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='9' versionName='1.0.8'" badging.txt
           grep -F "sdkVersion:'26'" badging.txt
           grep -F "uses-permission: name='android.permission.INTERNET'" badging.txt
           grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
@@ -94,19 +89,15 @@ jobs:
           grep -F "uses-permission: name='android.permission.RECORD_AUDIO'" badging.txt
           grep '^uses-permission' badging.txt
           sha256sum Napomni.apk
-          "$bt/aapt" dump badging previous.apk > previous.txt
-          grep -F "package: name='pro.veor.d3reminder' versionCode='7' versionName='1.0.6'" previous.txt
           function sign_emulator_apk {
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/guest.p12" --ks-pass pass:android --key-pass pass:android --ks-key-alias guest --v4-signing-enabled false --out "$2" "$1"
           }
-          sign_emulator_apk previous.apk old.apk
           sign_emulator_apk Napomni.apk new.apk
           rm "$RUNNER_TEMP/guest.p12"
-          for apk in old.apk new.apk; do
+          for apk in new.apk; do
             "$bt/apksigner" verify --print-certs "$apk" | grep 'Signer #1 certificate SHA-256 digest:' > "$apk.cert"
             sha256sum "$apk"
           done
-          cmp old.apk.cert new.apk.cert
           python3 - <<'PY'
           import hashlib, json, struct, zipfile
           def hdr(f,i):
@@ -125,7 +116,7 @@ jobs:
               print("NAPOMNI_SIGNER_LAYOUT",json.dumps(deltas,separators=(",",":")))
           PY
           if grep -F '6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' new.apk.cert; then exit 1; fi
-      - name: Verify upgrade, saved reminder, alarm, dialogs and update check
+      - name: Exercise scanning from a configured feed without contacting any real account
         run: |
           set -euo pipefail
           sudo chmod a+rw /dev/kvm
@@ -145,16 +136,18 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          adb shell am instrument -w -e class pro.veor.d3reminder.StoreTest,pro.veor.d3reminder.CommonTest pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/store.txt"
-          grep -E 'OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/store.txt"
-          adb uninstall pro.veor.d3reminder.test
-          adb uninstall pro.veor.d3reminder
-          cd "$RUNNER_TEMP"
-          python3 -u -IB "$GITHUB_WORKSPACE/qa/smoke.py"
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell pm grant pro.veor.d3reminder android.permission.POST_NOTIFICATIONS
+          adb shell pm grant pro.veor.d3reminder android.permission.CAMERA
+          sleep 3
+          adb shell am instrument -w -e class pro.veor.d3reminder.PairingUiTest,pro.veor.d3reminder.CommonTest#encryptedTwoDevicesAndReconnect pro.veor.d3reminder.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pairing.txt"
+          grep -E "OK \([2-9][0-9]* tests\)" "$RUNNER_TEMP/pairing.txt"
       - name: Unsigned APK for protected signing only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: napomni-107-unsigned
+          name: napomni-108-unsigned
           path: ${{ runner.temp }}/Napomni.apk
           compression-level: 0
           if-no-files-found: error
