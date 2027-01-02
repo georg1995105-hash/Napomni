@@ -1,0 +1,90 @@
+name: Verify exact signed Napomni in-place upgrade
+on:
+  push:
+    branches: [qa/napomni-107-signed-upgrade]
+concurrency:
+  group: napomni-common-qa-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'georg1995105-hash/Napomni' && github.repository_id == '1519996546' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Confirm public repository and GitHub-hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1519996546 and .full_name=="georg1995105-hash/Napomni" and .owner.id==308118953 and .private==false and .visibility=="public"'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 20
+          persist-credentials: false
+      - name: Verify QA base and checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "798d900af07b3677f1fd02d1cb93a995b362d540"
+          git diff --exit-code 257e932aba4fc043ea611515c79248ba2bc7b4a2 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
+          git merge-base --is-ancestor 00ed19dc08857a751665a654c475790789eb044b HEAD
+          if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
+          test -c /dev/kvm
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_SERIAL=emulator-5584" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd" >> "$GITHUB_ENV"
+      - name: Fetch two fixed APKs, neither rebuild nor publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/989607568" -H "Accept: application/octet-stream" > new.apk
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/988878240" -H "Accept: application/octet-stream" > old.apk
+          echo "12a1267f5d701f67d081ca9499b9aa161db194ebbe816af7b9f6e7560e7e3a76  new.apk" | sha256sum -c
+          echo "bae9929ca0db6b3b492911db204032afac3920e26b8675921d45900db800e1c5  old.apk" | sha256sum -c
+      - name: Prepare the disposable emulator
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          manager="$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+          if ! test -x "$manager"; then
+            if ! "$sdk" --install 'cmdline-tools;22.0' || ! test -x "$manager"; then
+              ANDROID_USER_HOME="$(mktemp -d)" "$sdk" --install 'cmdline-tools;22.0'
+            fi
+          fi
+          image="system-images;android-37.2;google_apis;x86_64"
+          "$sdk" --install emulator platform-tools 'platforms;android-37.1' 'build-tools;36.0.0' 'build-tools;35.0.0' "$image"
+          mkdir -p "$ANDROID_AVD_HOME" "$HOME/.android"
+          echo no | "$manager" create avd --name NapomniAPI37 --package "$image" --device pixel_6 --force
+          grep -Fx 'target=android-37.2' "$ANDROID_AVD_HOME/NapomniAPI37.ini"
+          grep -Fx 'image.sysdir.1=system-images/android-37.2/google_apis/x86_64/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          for apk in old.apk new.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/$apk" > "$RUNNER_TEMP/$apk.txt"
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 6fc0145d640895a776cde92605bf47354f2c6c142a009689fd1d200abc6b221f' "$RUNNER_TEMP/$apk.txt"
+          done
+      - name: Verify upgrade, saved reminder, alarm, dialogs and update check
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          adb start-server
+          sed -i -E 's/^hw.lcd.width *=.*/hw.lcd.width=720/;s/^hw.lcd.height *=.*/hw.lcd.height=1600/;s/^hw.lcd.density *=.*/hw.lcd.density=280/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
+          dns_args=()
+          if test -r /run/systemd/resolve/resolv.conf; then
+            dns=$(awk '$1=="nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127[.]/ {print $2; exit}' /run/systemd/resolve/resolv.conf)
+            if test -n "$dns"; then dns_args=(-dns-server "$dns"); fi
+          fi
+          "$ANDROID_HOME/emulator/emulator" "${dns_args[@]}" -avd NapomniAPI37 -port 5584 -accel on -memory 3072 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -camera-back emulated -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          ep=$!
+          trap 'timeout 6 adb emu kill >/dev/null 2>&1 || kill "$ep" || true' EXIT
+          timeout 150 adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          cd "$RUNNER_TEMP"
+          python3 -u -IB "$GITHUB_WORKSPACE/qa/smoke.py"
