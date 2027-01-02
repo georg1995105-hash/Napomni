@@ -154,8 +154,19 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
         }
     }
     val soon=s.rows.firstOrNull { !it.date.isBefore(today) }
-    val host = LocalContext.current
+    var feed by rememberSaveable { mutableStateOf(false) }
+    val sections=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(target,incoming) { if(target!=null || incoming!=null)feed=false }
+    androidx.activity.compose.BackHandler(enabled=feed){feed=false}
+    if(feed){
+        sections.SaveableStateProvider("feed"){
+            Feed(null,null){feed=false}
+        }
+        return
+    }
     Scaffold(containerColor=Night,
+        bottomBar={SectionTabs(false){feed=true}},
         floatingActionButton={
             AlarmAction(LocalContext.current) {
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -166,7 +177,7 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
             }
         }
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=20.dp,end=20.dp,top=18.dp,bottom=100.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(padding),state=listState,contentPadding=PaddingValues(start=20.dp,end=20.dp,top=18.dp,bottom=100.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                     Text(stringResource(R.string.app_name),fontSize=31.sp,lineHeight=36.sp,fontWeight=FontWeight.Bold,color=Ink,modifier=Modifier.weight(1f))
@@ -174,7 +185,6 @@ private fun Home(engine:Engine,target:Long?,consume:()->Unit,notifications:()->U
                     IconButton(onClick={access=true},modifier=Modifier.semantics { contentDescription="Настройки уведомлений" }) { Mark("bell",Ice) }
                 }
             }
-            item { CommonEntry { host.startActivity(Intent(host, CommonActivity::class.java)) } }
             if(s.error!=null) item { Text(s.error!!,color=Color(0xFFFFB9AA));TextButton(onClick={engine.refresh()}) { Text("Повторить") } }
             if(s.loaded && (!s.notifications || !s.exact || s.restricted)) item {
                 Surface(shape=Shape,color=Panel,border=BorderStroke(1.dp,Edge)) {
