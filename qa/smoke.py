@@ -201,7 +201,7 @@ def run():
     tap("Обновления")
     capture("updates", "Проверить обновления")
     tap("Проверить обновления")
-    find("Новых версий нет.", limit=45)
+    find("Новых версий нет.", limit=85)
     tap("Закрыть")
     find("Shared")
     print("DIALOGS_AND_PUBLIC_OTA_OK")
@@ -211,6 +211,7 @@ try:
     run()
 except Exception:
     try:
+        print(shell("logcat", "-d", "-s", "UpdateCheck:W")[-1500:])
         print(shell("logcat", "-b", "crash", "-d", "-t", "130")[-14000:])
         print(shell("dumpsys", "activity", "exit-info", PKG)[:2300])
         print(ET.tostring(screen(), encoding="unicode")[:16000])

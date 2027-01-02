@@ -128,7 +128,12 @@ jobs:
           sudo chmod a+rw /dev/kvm
           adb start-server
           sed -i -E 's/^hw.lcd.width *=.*/hw.lcd.width=720/;s/^hw.lcd.height *=.*/hw.lcd.height=1600/;s/^hw.lcd.density *=.*/hw.lcd.density=280/' "$ANDROID_AVD_HOME/NapomniAPI37.avd/config.ini"
-          "$ANDROID_HOME/emulator/emulator" -avd NapomniAPI37 -port 5584 -accel on -memory 3072 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -camera-back none -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          dns_args=()
+          if test -r /run/systemd/resolve/resolv.conf; then
+            dns=$(awk '$1=="nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127[.]/ {print $2; exit}' /run/systemd/resolve/resolv.conf)
+            if test -n "$dns"; then dns_args=(-dns-server "$dns"); fi
+          fi
+          "$ANDROID_HOME/emulator/emulator" "${dns_args[@]}" -avd NapomniAPI37 -port 5584 -accel on -memory 3072 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -camera-back none -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
           ep=$!
           trap 'timeout 6 adb emu kill >/dev/null 2>&1 || kill "$ep" || true' EXIT
           timeout 150 adb wait-for-device

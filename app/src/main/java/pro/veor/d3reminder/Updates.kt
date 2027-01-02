@@ -193,7 +193,14 @@ internal fun UpdateDialog(close:()->Unit) {
                         val r=available
                         if(r==null) {
                             status="Проверяем версию…"
-                            available=withContext(Dispatchers.IO) { latest(current) }
+                            available=withContext(Dispatchers.IO) {
+                                try { latest(current) }
+                                catch(first:java.io.IOException) {
+                                    android.util.Log.w("UpdateCheck","Retry: "+first.javaClass.simpleName)
+                                    delay(1200)
+                                    latest(current)
+                                }
+                            }
                             status=if(available==null) "Новых версий нет." else "Android запросит подтверждение установки."
                         } else {
                             status="Скачиваем и проверяем APK…"
@@ -211,7 +218,10 @@ internal fun UpdateDialog(close:()->Unit) {
                     } catch(e:CancellationException) { throw e }
                     catch(e:UpdateError) { status=e.reason }
                     catch(_:android.content.ActivityNotFoundException) { status="Системный установщик недоступен." }
-                    catch(_:Exception) { status="Не удалось проверить обновление. Проверьте интернет и повторите." }
+                    catch(e:Exception) {
+                        android.util.Log.w("UpdateCheck","Check failed: "+e.javaClass.simpleName)
+                        status="Не удалось проверить обновление. Проверьте интернет и повторите."
+                    }
                     finally { busy=false }
                 }
             }) { Text(if(available==null) "Проверить обновления" else "Установить") }
