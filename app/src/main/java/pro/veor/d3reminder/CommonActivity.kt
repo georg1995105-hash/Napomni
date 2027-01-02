@@ -146,15 +146,15 @@ private fun Intent.files():List<Uri> {
         }
     }
     fun open(row:CommonItem){
-        if (store.local(row) || (!online && store.file(row).isFile)) selected=row
+        if (store.canShow(row) && (store.local(row) || !online)) selected=row
         else if(online && busy==0)scope.launch {
             busy++
             try{
                 withContext(Dispatchers.IO){Dav(CommonAccount.read(c)).fetch(row,store)}
-                revision++;selected=row
+                revision++; if (store.canShow(row)) selected=row
             } catch(e:CancellationException){throw e}
             catch(e:Exception){
-                if (store.file(row).isFile && !store.removed(row.id)) selected = row
+                if (store.canShow(row)) selected = row
                 message("Не удалось загрузить. Повторите при подключении к сети.")
             }
             finally{busy--}

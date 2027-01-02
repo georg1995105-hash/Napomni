@@ -57,6 +57,13 @@ class CommonTest {
         assertEquals(0, out.size())
         assertEquals(0L, byteArrayOf().inputStream().copyAttachment(out, 0))
         assertEquals(65536L, ByteArray(65536).inputStream().copyAttachment(out, 65536))
+        for ((reported, descriptor) in listOf(5L to -1L, 3L to 5L, 2L to -1L, null to 5L)) {
+            assertTrue(runCatching {
+                ByteArray(3).inputStream().copyImport(out, 10, reported, descriptor)
+            }.exceptionOrNull() is IOException)
+        }
+        ByteArray(3).inputStream().copyImport(out, 3, 3, 3)
+        ByteArray(3).inputStream().copyImport(out, 3, null, -1)
         val success = androidx.work.WorkInfo.State.SUCCEEDED
         assertEquals("Синхронизировано", syncStatus(false, null, success))
         assertNotEquals("Синхронизировано", syncStatus(false, null, null))
@@ -69,6 +76,8 @@ class CommonTest {
         val c:Context=InstrumentationRegistry.getInstrumentation().targetContext
         val cloud=mutableMapOf<String,ByteArray>()
         var listing: String? = null
+        var listCode = 207
+        var putCode = 201
         var deleteCode = 200
         var deletes = 0
         val client=OkHttpClient.Builder().addInterceptor { chain->
@@ -95,7 +104,12 @@ class CommonTest {
                 "GET"->checkNotNull(cloud[path])
                 else->throw IOException()
             }
-            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(if (req.method == "DELETE") deleteCode else 200).message("OK").body(out.toResponseBody()).build()
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(when (req.method) {
+                "PROPFIND" -> listCode
+                "PUT" -> if (path.endsWith(".data")) putCode else 201
+                "DELETE" -> deleteCode
+                else -> 200
+            }).message("OK").body(out.toResponseBody()).build()
         }.build()
         val cfg=JSONObject().put("url","https://example.invalid/feed/").put("user","qa")
             .put("password","synthetic").put("key",CommonAccount.randomKey())
@@ -107,12 +121,22 @@ class CommonTest {
         val bin=ByteArray(150000){(it%251).toByte()}
         phone.atomic(phone.file(item)){it.write(bin)}
         phone.write(item)
+        for (code in listOf(202, 207)) {
+            putCode = code
+            assertTrue(runCatching { dav.sync(c,phone){false} }.isFailure)
+            assertTrue(cloud.keys.any { it.endsWith(item.id + ".data") })
+            assertFalse(cloud.keys.any { it.endsWith(item.id + ".entry") })
+            cloud.clear()
+        }
+        putCode = 201
         dav.sync(c,phone){false}
         assertEquals(3,cloud.size)
         assertFalse(cloud.values.any {String(it).contains("Synthetic private item")})
         dav.sync(c,tablet){false}
         assertEquals(2,tablet.rows().size)
         assertFalse(tablet.file(item).exists())
+        assertTrue(tablet.canShow(item))
+        assertFalse(tablet.local(item))
         dav.fetch(item,tablet)
         assertArrayEquals(bin,tablet.file(item).readBytes())
         for (size in listOf(0L, item.size-1, item.size+1)) {
@@ -133,6 +157,16 @@ class CommonTest {
             <D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"""
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         assertArrayEquals(bin, tablet.file(item).readBytes())
+        for (status in listOf("x 200", "HTTP/1.1 202 Accepted", "HTTP/1.1 207 Multi-Status")) {
+            listing = "<multistatus><response><href>$gone</href><status>$status</status></response></multistatus>"
+            assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+            assertArrayEquals(bin, tablet.file(item).readBytes())
+        }
+        listCode = 202
+        listing = "<multistatus><href>$gone</href></multistatus>"
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertArrayEquals(bin, tablet.file(item).readBytes())
+        listCode = 200
         listing = "<multistatus><href>$gone</href>"
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         assertArrayEquals(bin, tablet.file(item).readBytes())
@@ -145,6 +179,7 @@ class CommonTest {
         assertTrue(phone.rows().any {it.text=="reply"})
         assertEquals(4,cloud.size)
         tablet.removeEverywhere(item,true)
+        assertFalse(tablet.canShow(item))
         assertFalse(tablet.file(item).exists())
         assertEquals(listOf(item.id),tablet.pending())
         for (code in listOf(202, 207)) {

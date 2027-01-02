@@ -51,6 +51,16 @@ internal fun InputStream.copyAttachment(out: OutputStream, limit: Long): Long {
     }
 }
 
+internal fun InputStream.copyImport(out: OutputStream, available: Long, reported: Long?, descriptor: Long) {
+    val size = descriptor.takeIf { it >= 0 }
+    if (size != null && reported != null && size != reported)
+        throw IOException("Размер вложения изменился")
+    val expected = reported ?: size
+    if (expected != null && expected > available) throw IOException("Недостаточно места")
+    val copied = copyAttachment(out, expected ?: available)
+    if (expected != null && copied != expected) throw IOException("Вложение получено не полностью")
+}
+
 internal class CommonStore(context:Context, space:String="common") {
     private val app=context.applicationContext
     private val root=File(app.filesDir,space)
@@ -68,6 +78,7 @@ internal class CommonStore(context:Context, space:String="common") {
     fun flag(key:String)=prefs.getBoolean(key,false)
     fun mark(key:String,value:Boolean=true){ prefs.edit().putBoolean(key,value).apply() }
     fun contains(id:String)=meta(id).isFile
+    fun canShow(row:CommonItem) = contains(row.id) && !removed(row.id)
     fun write(row:CommonItem) {
         val bytes=row.bytes()
         require(bytes.size<=524288)
@@ -100,13 +111,31 @@ internal class CommonStore(context:Context, space:String="common") {
             require(app.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED)
         }
-        val name=runCatching { cr.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
-            if(it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+        val info = runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex))
+                    cursor.getLong(sizeIndex).takeIf { it >= 0 } else null
+                name to size
+            }
+        }.getOrNull()
+        val name = info?.first
         val row=CommonItem(UUID.randomUUID().toString(),System.currentTimeMillis(),Build.MODEL.take(100),"",
             cleanName(name.orEmpty()).ifBlank { "Вложение" },cr.getType(uri)?.take(128)?:"application/octet-stream",0)
         val target=file(row)
         try {
-            atomic(target){ out->checkNotNull(cr.openInputStream(uri)).use { input->input.copyAttachment(out,availableBytes()) } }
+            atomic(target) { out ->
+                val descriptor = checkNotNull(cr.openAssetFileDescriptor(uri, "r"))
+                val input = try { descriptor.createInputStream() }
+                    catch (e: Exception) { descriptor.close(); throw e }
+                input.use {
+                    it.copyImport(out, availableBytes(), info?.second, descriptor.length)
+                    descriptor.parcelFileDescriptor.checkError()
+                }
+            }
             val thumb=if(!row.media)"" else runCatching {
                 val bitmap=preview(target,row.video,480) ?: return@runCatching ""
                 val bytes=ByteArrayOutputStream()

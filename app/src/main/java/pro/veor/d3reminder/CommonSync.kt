@@ -101,7 +101,14 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         .header("Authorization",auth).header("Cache-Control","no-cache")
     private fun call(req:Request.Builder,accept:(InputStream)->Unit){
         client.newCall(req.build()).execute().use { r ->
-            if(!r.isSuccessful)throw IOException("HTTP "+r.code)
+            val complete = when (r.request.method) {
+                "PROPFIND" -> r.code == 200 || r.code == 207
+                "GET" -> r.code == 200
+                "PUT" -> r.code == 200 || r.code == 201 || r.code == 204
+                // DELETE is confirmed separately against the remote marker.
+                else -> r.isSuccessful
+            }
+            if (!complete) throw IOException("HTTP " + r.code)
             checkNotNull(r.body).byteStream().use(accept)
         }
     }
@@ -154,9 +161,9 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                     }
                     if (parser.depth == 2) inResponse = dav && parser.name == "response"
                     if (dav && parser.name == "status") {
-                        val code = parser.nextText().trim().split(Regex("\\s+"), limit = 3)
-                            .getOrNull(1)?.toIntOrNull() ?: throw IOException("Некорректный статус DAV")
-                        if (code !in 200..299) throw IOException("DAV $code")
+                        val status = parser.nextText().trim()
+                        if (!status.matches(Regex("HTTP/[0-9]+([.][0-9]+)? 200( [^\\r\\n]*)?")))
+                            throw IOException("Некорректный статус DAV")
                     }
                     if (!dav || parser.name != "href" ||
                         !(parser.depth == 2 || (parser.depth == 3 && inResponse))) continue
