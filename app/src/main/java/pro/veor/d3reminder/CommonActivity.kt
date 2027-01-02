@@ -295,6 +295,8 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
     }
     val opts=BitmapFactory.Options().apply {inJustDecodeBounds=true}
     BitmapFactory.decodeFile(file.path,opts)
+    if(opts.outWidth<=0 || opts.outHeight<=0)return null
+    opts.inSampleSize=1
     opts.inJustDecodeBounds=false
     while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>width)opts.inSampleSize*=2
     return BitmapFactory.decodeFile(file.path,opts)
