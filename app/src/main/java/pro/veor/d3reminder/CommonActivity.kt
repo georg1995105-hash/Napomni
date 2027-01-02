@@ -146,7 +146,8 @@ private fun Intent.files():List<Uri> {
         }
     }
     fun open(row:CommonItem){
-        if (store.canShow(row) && (store.local(row) || !online)) selected=row
+        if (!store.canShow(row)) return
+        if (store.local(row) || !online) selected=row
         else if(online && busy==0)scope.launch {
             busy++
             try{

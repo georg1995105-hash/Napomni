@@ -145,12 +145,20 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
         var rootSeen = false
         var rootClosed = false
         var inResponse = false
+        var inPropstat = false
+        var confirmed = false
+        var hasHref = false
+        val success = Regex("HTTP/[0-9]+([.][0-9]+)? 200( [^\\r\\n]*)?")
         while (true) {
             when (parser.nextToken()) {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
                 org.xmlpull.v1.XmlPullParser.DOCDECL -> throw IOException("Недопустимый XML")
                 org.xmlpull.v1.XmlPullParser.END_TAG -> {
-                    if (parser.depth == 2) inResponse = false
+                    if (parser.depth == 3) inPropstat = false
+                    if (parser.depth == 2 && inResponse) {
+                        require(confirmed && hasHref)
+                        inResponse = false
+                    }
                     if (parser.depth == 1 && parser.name == "multistatus") rootClosed = true
                 }
                 org.xmlpull.v1.XmlPullParser.START_TAG -> {
@@ -159,14 +167,27 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
                         require(!rootSeen && dav && parser.name == "multistatus")
                         rootSeen = true
                     }
-                    if (parser.depth == 2) inResponse = dav && parser.name == "response"
+                    if (parser.depth == 2 && dav && parser.name == "response") {
+                        inResponse = true
+                        confirmed = false
+                        hasHref = false
+                    }
+                    if (parser.depth == 3 && inResponse && dav && parser.name == "propstat")
+                        inPropstat = true
                     if (dav && parser.name == "status") {
                         val status = parser.nextText().trim()
-                        if (!status.matches(Regex("HTTP/[0-9]+([.][0-9]+)? 200( [^\\r\\n]*)?")))
+                        require(inResponse && (parser.depth == 3 || (parser.depth == 4 && inPropstat)))
+                        if (!success.matches(status))
                             throw IOException("Некорректный статус DAV")
+                        confirmed = true
                     }
                     if (!dav || parser.name != "href" ||
                         !(parser.depth == 2 || (parser.depth == 3 && inResponse))) continue
+                    // A legacy flat list has no response wrapper or status.
+                    if (inResponse) {
+                        require(!hasHref)
+                        hasHref = true
+                    } else require(parser.namespace.isNullOrEmpty())
                     val url = base.resolve(parser.nextText().trim()) ?: continue
                     val name = url.pathSegments.last()
                     val match = pattern.matchEntire(name) ?: continue
@@ -194,7 +215,8 @@ internal class Dav(config:JSONObject, transport:OkHttpClient=OkHttpClient()) {
     }
     fun fetch(row:CommonItem,store:CommonStore){
         require(!row.isText && row.size <= store.availableBytes())
-        store.atomic(store.file(row)){ destination->
+        require(store.canShow(row))
+        store.atomic(store.file(row), row){ destination->
             get(row.id+".data"){ source->check(source.copyAttachment(destination,row.size)==row.size) }
         }
     }

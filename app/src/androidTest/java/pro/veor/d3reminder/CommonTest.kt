@@ -147,14 +147,21 @@ class CommonTest {
         val path = cloud.keys.single { it.endsWith(item.id + ".entry") }
         val gone = path.removeSuffix(".entry") + ".gone"
         listing = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>$path</D:href>
-            <D:displayname>$gone</D:displayname></D:response>
-            <D:response><D:href>/other/${gone.substringAfterLast('/')}</D:href></D:response></D:multistatus>"""
+            <D:displayname>$gone</D:displayname>
+            <D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+            <D:response><D:href>/other/${gone.substringAfterLast('/')}</D:href>
+            <D:status>HTTP/1.1 200 OK</D:status></D:response></D:multistatus>"""
         dav.sync(c,tablet){false}
         assertArrayEquals(bin, tablet.file(item).readBytes())
         listing = "<multistatus><href>$gone</href><href>$path</href></multistatus>"
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         listing = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>$gone</D:href>
             <D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"""
+        assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
+        assertArrayEquals(bin, tablet.file(item).readBytes())
+        listing = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>/feed/</D:href>
+            <D:status>HTTP/1.1 200 OK</D:status></D:response>
+            <D:response><D:href>$gone</D:href></D:response></D:multistatus>"""
         assertTrue(runCatching { dav.sync(c,tablet){false} }.isFailure)
         assertArrayEquals(bin, tablet.file(item).readBytes())
         for (status in listOf("x 200", "HTTP/1.1 202 Accepted", "HTTP/1.1 207 Multi-Status")) {
@@ -201,6 +208,21 @@ class CommonTest {
         assertEquals(2,phone.rows().size)
         dav.sync(c,tablet){false}
         assertEquals(2,tablet.rows().size)
+
+        val space = UUID.randomUUID().toString()
+        val reader = CommonStore(c,space)
+        val remover = CommonStore(c,space)
+        reader.write(item)
+        assertTrue(runCatching {
+            reader.atomic(reader.file(item), item) { out ->
+                out.write(bin)
+                remover.removeEverywhere(item, false)
+            }
+        }.isFailure)
+        assertFalse(reader.canShow(item))
+        assertFalse(reader.file(item).exists())
+        assertFalse(reader.contains(item.id))
+        assertTrue(runCatching { dav.fetch(item,reader) }.isFailure)
 
         val broken = item.copy(id=UUID.randomUUID().toString(), size=1)
         val valid = item.copy(id=UUID.randomUUID().toString(), size=3)

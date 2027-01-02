@@ -84,7 +84,10 @@ internal class CommonStore(context:Context, space:String="common") {
         require(bytes.size<=524288)
         atomic(meta(row.id)){it.write(bytes)}
     }
-    fun atomic(target:File,body:(OutputStream)->Unit){
+    // Workers and the activity may hold separate CommonStore instances.
+    // Keep network IO outside the lock and serialize only the commit with hide.
+    private companion object { val publication = Any() }
+    fun atomic(target:File,download:CommonItem? = null,body:(OutputStream)->Unit){
         val parent=checkNotNull(target.parentFile)
         parent.mkdirs()
         val tmp=File.createTempFile("part-", ".tmp",parent)
@@ -95,7 +98,10 @@ internal class CommonStore(context:Context, space:String="common") {
                 out.flush()
                 file.fd.sync()
             }
-            check(tmp.renameTo(target))
+            synchronized(publication) {
+                if (download != null) check(canShow(download))
+                check(tmp.renameTo(target))
+            }
         } finally { tmp.delete() }
     }
     fun text(value:String) {
@@ -122,7 +128,11 @@ internal class CommonStore(context:Context, space:String="common") {
                 name to size
             }
         }.getOrNull()
-        val name = info?.first
+        val name = info?.first ?: runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull()
         val row=CommonItem(UUID.randomUUID().toString(),System.currentTimeMillis(),Build.MODEL.take(100),"",
             cleanName(name.orEmpty()).ifBlank { "Вложение" },cr.getType(uri)?.take(128)?:"application/octet-stream",0)
         val target=file(row)
@@ -155,9 +165,10 @@ internal class CommonStore(context:Context, space:String="common") {
     fun acknowledge(id:String) {
         atomic(File(deletes,id)){}
     }
-    fun hide(row:CommonItem){
+    fun hide(row:CommonItem) = synchronized(publication) {
         mark("hide"+row.id)
         if(!row.isText)file(row).delete()
         meta(row.id).delete()
+        Unit
     }
 }
