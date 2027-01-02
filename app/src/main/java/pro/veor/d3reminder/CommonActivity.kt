@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,18 +44,31 @@ import java.io.File
 import java.time.*
 import java.time.format.DateTimeFormatter
 
-private val Base=Color(0xff0e151f)
-private val CardBg=Color(0xff1b2635)
-private val Sky=Color(0xff90ceff)
+private val Base=Color(0xff0f1b2a)
+private val CardBg=Color(0xff192a3d)
+private val Sky=Color(0xffa8dbff)
 private val Secondary=Color(0xffadbed2)
 private val Round=RoundedCornerShape(20.dp)
 
-@Composable internal fun CommonEntry(open:()->Unit){
-    Surface(onClick=open,shape=Round,color=CardBg,modifier=Modifier.fillMaxWidth()){
-        Row(Modifier.padding(16.dp),verticalAlignment=Alignment.CenterVertically){
-            Icon(Icons.Default.List,null,tint=Sky)
-            Text("Общее",Modifier.weight(1f).padding(start=12.dp),fontWeight=FontWeight.Bold,color=Color.White)
-            Icon(Icons.Default.KeyboardArrowRight,null,tint=Secondary)
+private val Bright=Color(0xfff3f7fc)
+
+@Composable internal fun SectionTabs(feed:Boolean,switch:()->Unit){
+    Surface(color=Base,contentColor=Bright){
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()){
+            HorizontalDivider(color=Color(0xff294056))
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                listOf("Напоминания","Лента").forEachIndexed { index,title ->
+                    val active=feed==(index==1)
+                    val tint=if(active)Sky else Secondary
+                    Column(Modifier.weight(1f).clip(Round)
+                        .background(if(active)Color(0xff203b52) else Color.Transparent)
+                        .selectable(selected=active,role=androidx.compose.ui.semantics.Role.Tab,onClick={if(!active)switch()})
+                        .padding(vertical=7.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        Icon(if(index==0)Icons.Default.Notifications else Icons.Default.List,null,Modifier.size(23.dp),tint=tint)
+                        Text(title,color=tint,fontSize=13.sp,lineHeight=18.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+            }
         }
     }
 }
@@ -62,7 +76,7 @@ private val Round=RoundedCornerShape(20.dp)
 class CommonActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle=androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         val share=if(savedInstanceState==null && intent.action in listOf(Intent.ACTION_SEND,Intent.ACTION_SEND_MULTIPLE))intent else null
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(primary=Sky,background=Base,surface=CardBg)){
@@ -85,7 +99,8 @@ private fun Intent.files():List<Uri> {
     IconButton(onClick=click){Icon(icon,label,tint=color)}
 }
 
-@Composable private fun Feed(share:Intent?,close:()->Unit){
+@Composable internal fun Feed(share:Intent?,close:(()->Unit)?,switch:(()->Unit)?=null){
+    val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val c=LocalContext.current
     val store=remember { CommonStore(c) }
     var rows by remember { mutableStateOf(emptyList<CommonItem>()) }
@@ -137,7 +152,7 @@ private fun Intent.files():List<Uri> {
         }else if(!online)message("Подключите хранилище")
     }
     fun copy(s:String){
-        c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Общее",s))
+        c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Лента",s))
         message("Скопировано")
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){insert(it)}
@@ -167,7 +182,7 @@ private fun Intent.files():List<Uri> {
                     current!=null && current.runAttemptCount>0 -> "Нет связи · повторим позже"
                     current!=null -> "Синхронизация…"
                     infos.any{it.state==androidx.work.WorkInfo.State.FAILED} -> "Ошибка синхронизации"
-                    else -> "Общее хранилище"
+                    else -> "Синхронизировано"
                 }
                 delay(2000)
             }
@@ -194,12 +209,14 @@ private fun Intent.files():List<Uri> {
         }
         sections
     }
-    Box(Modifier.fillMaxSize().background(Base).safeDrawingPadding().imePadding(),contentAlignment=Alignment.TopCenter){
+    Surface(Modifier.fillMaxSize(),color=Base,contentColor=Bright){
+    Column(Modifier.fillMaxSize().imePadding()){
+    Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(if(switch==null)WindowInsets.safeDrawing else WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)),contentAlignment=Alignment.TopCenter){
         Column(Modifier.widthIn(max=760.dp).fillMaxSize().padding(horizontal=12.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){
-                Tool(Icons.Default.ArrowBack,"Назад",Color.White,close)
+                if(close!=null)Tool(Icons.Default.ArrowBack,"Назад",Bright,close)
                 Column(Modifier.weight(1f).clickable { editing=true }.semantics { contentDescription=if(online)"Мои устройства" else "Подключить устройства" }.padding(vertical=3.dp)){
-                    Text("Общее",fontSize=25.sp,fontWeight=FontWeight.Bold)
+                    Text("Лента",color=Bright,fontSize=28.sp,lineHeight=34.sp,fontWeight=FontWeight.Bold)
                     Text(if(online)status else "Подключить устройства",color=Sky,fontSize=12.sp,maxLines=2)
                 }
                 Tool(Icons.Default.Search,"Поиск"){search=!search;query=""}
@@ -215,7 +232,7 @@ private fun Intent.files():List<Uri> {
                 items(groups,key={it.first().id}){group->
                     val row=group.first()
                     val local=row.isText||store.file(row).isFile
-                    Surface(Modifier.fillMaxWidth(),color=if(row.isText)Color(0xff1a2e45) else CardBg,shape=Round){
+                    Surface(Modifier.fillMaxWidth(),color=if(row.isText)Color(0xff1a2e45) else CardBg,contentColor=Bright,shape=Round){
                         Column(Modifier.padding(8.dp)){
                             if(group.size>1) {
                                 Row(Modifier.fillMaxWidth().height(218.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -261,6 +278,7 @@ private fun Intent.files():List<Uri> {
                 Tool(Icons.Default.Send,"Отправить",if(input.isBlank() && sharedFiles.isEmpty())Secondary else Sky){
                     val v=input.trim()
                     val ready=busy==0
+                    if(ready)focus.clearFocus()
                     if(sharedFiles.isNotEmpty() && ready){
                         insert(sharedFiles,true)
                         sharedFiles=arrayListOf()
@@ -277,6 +295,9 @@ private fun Intent.files():List<Uri> {
                 }
             }
         }
+    }
+    if(switch!=null)SectionTabs(true,switch)
+    }
     }
     selected?.let { row->
         Detail(row,store,{selected=null},{copy(row.text)},{selected=null;task(true) {store.removeEverywhere(row,online)}})
@@ -342,14 +363,14 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
     }
     var deleting by remember { mutableStateOf(false) }
     if(deleting){
-        AlertDialog(onDismissRequest={deleting=false},title={Text("Удалить из общего?")},
+        AlertDialog(onDismissRequest={deleting=false},title={Text("Удалить из ленты?")},
             text={Text("Файл или текст исчезнет из ленты и хранилища. Другие устройства удалят копию при синхронизации. Оригинал останется.")},
             confirmButton={TextButton(onClick=remove){Text("Удалить везде")}},
             dismissButton={TextButton(onClick={deleting=false}){Text("Отмена")}})
         return
     }
     Dialog(onDismissRequest=close){
-        Surface(shape=Round,color=CardBg){
+        Surface(shape=Round,color=CardBg,contentColor=Bright){
             Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Text(row.name.ifEmpty {"Текст"},Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -382,6 +403,30 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
     var error by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     var show by remember { mutableStateOf(false) }
+    val activationFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)scope.launch{
+            working=true
+            try{
+                code=withContext(Dispatchers.IO){
+                    require(uri.scheme=="content")
+                    checkNotNull(c.contentResolver.openInputStream(uri)).bufferedReader().use { reader->
+                        val chars=CharArray(1025)
+                        var size=0
+                        while(size<chars.size){
+                            val n=reader.read(chars,size,chars.size-size)
+                            if(n<0)break
+                            size+=n
+                        }
+                        require(size in 1..1024)
+                        String(chars,0,size).trim().also { require(it.startsWith("NAP1|")) }
+                    }
+                }
+                error=""
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){error="Выберите текстовый файл активации."}
+            finally{working=false}
+        }
+    }
     val scanner=rememberLauncherForActivityResult(ScanContract()){r->r.contents?.let {code=it.trim()}}
     Dialog(onDismissRequest={if(!working)close()}){
         val window=(androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -389,14 +434,14 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
             window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             onDispose{}
         }
-        Surface(color=CardBg,shape=Round){
+        Surface(color=CardBg,contentColor=Bright,shape=Round){
             Column(Modifier.fillMaxWidth().padding(18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Text(if(online)"Мои устройства" else "Подключить устройство",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=18.sp)
                     Tool(Icons.Default.Close,"Закрыть"){if(!working)close()}
                 }
                 if(online){
-                    Text("Чтобы добавить устройство, откройте на нём «Общее» и отсканируйте этот QR. Он даёт доступ ко всей ленте. Не пересылайте его.")
+                    Text("Чтобы добавить устройство, откройте на нём «Ленту» и отсканируйте этот QR. Он даёт доступ ко всей ленте. Не пересылайте его.")
                     if(!show)Button(onClick={show=true}){Text("Показать QR")}
                     else{
                         val bitmap by produceState<ImageBitmap?>(null){
@@ -411,9 +456,10 @@ internal fun preview(file:File,video:Boolean,width:Int):android.graphics.Bitmap?
                         bitmap?.let {Image(it,"QR для второго устройства",Modifier.fillMaxWidth().aspectRatio(1f))}
                     }
                 }else{
-                    Text("На первом устройстве вставьте код активации. На остальных сканируйте QR с подключённого устройства.",fontSize=14.sp)
+                    Text("Выберите файл активации или вставьте код. На остальных сканируйте QR с подключённого устройства.",fontSize=14.sp)
                     OutlinedTextField(code,{code=it.trim().take(1024)},label={Text("Код подключения")},maxLines=3,
                         visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!working)
+                    OutlinedButton(enabled=!working,onClick={activationFile.launch(arrayOf("text/plain"))}){Text("Выбрать файл активации")}
                     OutlinedButton(enabled=!working,onClick={
                         scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                             .setOrientationLocked(false).setBeepEnabled(false).setPrompt("Наведите камеру на QR-код"))
