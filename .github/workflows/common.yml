@@ -1,7 +1,7 @@
-name: Напомни · Лента 1.0.5 · QA
+name: Напомни · Лента 1.0.6 · QA
 on:
   push:
-    branches: [release/napomni-105-d864cce7]
+    branches: [release/napomni-106-81c530f4]
 concurrency:
   group: napomni-common-qa-${{ github.ref }}
   cancel-in-progress: true
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD~~)" = "d864cce717880499a6fbc0bc43375e94c536db13"
-          git diff --exit-code d864cce717880499a6fbc0bc43375e94c536db13 HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
+          test "$(git rev-parse HEAD~~)" = "81c530f44f69c56e66f1b593516676767a1c8c7f"
+          git diff --exit-code 81c530f44f69c56e66f1b593516676767a1c8c7f HEAD -- app qa gradle.properties settings.gradle.kts build.gradle.kts
           if git grep -E 'StartActivityForResult|EXTRA_PROMPT' -- app/src/main/java/pro/veor/d3reminder/{VoiceInput,Dictation}.kt; then exit 1; fi
           test -c /dev/kvm
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           gradle --max-workers=2 :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
           mkdir "$RUNNER_TEMP/previous"
-          git archive f91becbcc256fa4968b90d1372baa3e452adf5a1 | tar -x -C "$RUNNER_TEMP/previous"
+          git archive babb13737e8593652e9be503c2884f6da5d5ecfd | tar -x -C "$RUNNER_TEMP/previous"
           gradle --max-workers=2 -p "$RUNNER_TEMP/previous" :app:assembleRelease
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -P 16 4 "$RUNNER_TEMP/previous/app/build/outputs/apk/release/app-release-unsigned.apk" "$RUNNER_TEMP/previous.apk"
           gradle --max-workers=2 :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
@@ -85,7 +85,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$bt/zipalign" -c -P 16 4 Napomni.apk
           "$bt/aapt" dump badging Napomni.apk > badging.txt
-          grep -F "package: name='pro.veor.d3reminder' versionCode='6' versionName='1.0.5'" badging.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='7' versionName='1.0.6'" badging.txt
           grep -F "sdkVersion:'26'" badging.txt
           grep -F "uses-permission: name='android.permission.INTERNET'" badging.txt
           grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" badging.txt
@@ -94,7 +94,7 @@ jobs:
           grep '^uses-permission' badging.txt
           sha256sum Napomni.apk
           "$bt/aapt" dump badging previous.apk > previous.txt
-          grep -F "package: name='pro.veor.d3reminder' versionCode='5' versionName='1.0.4'" previous.txt
+          grep -F "package: name='pro.veor.d3reminder' versionCode='6' versionName='1.0.5'" previous.txt
           function sign_emulator_apk {
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/guest.p12" --ks-pass pass:android --key-pass pass:android --ks-key-alias guest --v4-signing-enabled false --out "$2" "$1"
           }
@@ -153,7 +153,7 @@ jobs:
       - name: Unsigned APK for protected signing only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: napomni-105-unsigned
+          name: napomni-106-unsigned
           path: ${{ runner.temp }}/Napomni.apk
           compression-level: 0
           if-no-files-found: error
