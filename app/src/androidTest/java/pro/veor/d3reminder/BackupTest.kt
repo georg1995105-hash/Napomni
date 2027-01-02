@@ -166,6 +166,18 @@ class BackupTest {
         store.write(original)
         Store(c).use { it.save("local", null, null, "Старая", LocalDate.now().plusDays(1), 0) }
         val before = entries(c)
+        // Simulate an existing file at a proposed destination. Publishing must
+        // refuse to replace it, and rollback must leave its bytes untouched.
+        val collision = File(c.noBackupFilesDir, "napomni-backup-work").apply { check(mkdir()) }
+        File(collision, original.id + ".json").writeBytes(original.bytes())
+        File(collision, original.id + ".data").writeBytes(byteArrayOf(99))
+        val attempt = BackupJournal.Plan(links = listOf(BackupJournal.Link(original.id, true)),
+            flags = emptyMap(), sealedAccount = null, message = "")
+        val guard = BackupJournal(c, collision)
+        guard.prepare(attempt)
+        assertTrue(runCatching { guard.publish(attempt) }.isFailure)
+        guard.finish()
+        assertArrayEquals(byteArrayOf(11), store.file(original).readBytes())
         val row = item("staged.bin", 1)
         val key = "received" + row.id
         val restored = Entry(8, "Запись", LocalDate.now().minusDays(1), Outcome.POSTED)

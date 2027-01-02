@@ -9,8 +9,9 @@ import java.security.MessageDigest
 import java.util.UUID
 
 // The work directory is private, outside all shared roots and Android backups.
-// The journal records only newly created keys and hard links. A file can be
-// removed on rollback only when the staged inode still owns that exact path.
+// The journal records only new keys and files. Android may prohibit hard
+// links even inside private storage. A same-filesystem move keeps the inode,
+// so rollback can distinguish our own addition from a different local file.
 internal class BackupJournal(private val c: Context, val work: File) {
     private val feed = File(c.filesDir, "common")
     private val journal = File(work, "intent")
@@ -46,6 +47,12 @@ internal class BackupJournal(private val c: Context, val work: File) {
             for (link in plan.links) {
                 out.writeUTF(link.id)
                 out.writeBoolean(link.attachment)
+                val (source, target) = path(link)
+                val stat = Os.lstat(source.path)
+                check(OsConstants.S_ISREG(stat.st_mode))
+                out.writeUTF(target.name)
+                out.writeLong(stat.st_dev)
+                out.writeLong(stat.st_ino)
             }
             out.writeInt(plan.flags.size)
             for (key in plan.flags.keys) out.writeUTF(key)
@@ -82,13 +89,16 @@ internal class BackupJournal(private val c: Context, val work: File) {
             val (from, to) = path(link)
             val parent = checkNotNull(to.parentFile)
             check(parent.isDirectory || parent.mkdirs())
-            // Atomic create-if-absent, including on an unexpected concurrent write.
-            Files.createLink(to.toPath(), from.toPath())
+            // All writers of these private paths share Backup.gate. Never use
+            // REPLACE_EXISTING or fall back to a cross-device copy.
+            check(Os.stat(parent.path).st_dev == Os.lstat(from.path).st_dev)
+            Files.move(from.toPath(), to.toPath())
             dirs.add(parent)
             if (link.attachment) dirs.add(checkNotNull(parent.parentFile))
         }
         for (dir in dirs) sync(dir)
         if (dirs.isNotEmpty()) {
+            sync(work)
             sync(feed)
             sync(c.filesDir)
         }
@@ -101,7 +111,13 @@ internal class BackupJournal(private val c: Context, val work: File) {
 
     private fun undo(data: DataInputStream) {
         val links = List(data.readInt().also { require(it in 0..BackupArchive.MAX_FEED * 2) }) {
-            Link(BackupArchive.id(data.readUTF()), data.readBoolean())
+            val id = BackupArchive.id(data.readUTF())
+            val attachment = data.readBoolean()
+            val name = data.readUTF()
+            require(name.isNotEmpty() && name != "." && name != ".." && File(name).name == name)
+            if (!attachment) require(name == "$id.json")
+            val target = if (attachment) File(feed, "items/$id/$name") else File(feed, "entries/$name")
+            Triple(BackupArchive.safe(target), data.readLong(), data.readLong())
         }
         val keys = List(data.readInt().also { require(it in 0..BackupArchive.MAX_FLAGS) }) {
             data.readUTF().also { BackupArchive.flagId(it) }
@@ -117,11 +133,12 @@ internal class BackupJournal(private val c: Context, val work: File) {
             }
         }
         val dirs = mutableSetOf<File>()
-        for (link in links.asReversed()) {
-            val (from, to) = path(link)
-            if (to.exists() && Files.isSameFile(from.toPath(), to.toPath())) {
-                check(to.delete())
-                dirs.add(checkNotNull(to.parentFile))
+        for ((target, device, inode) in links.asReversed()) {
+            if (Files.notExists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+            val stat = Os.lstat(target.path)
+            if (stat.st_dev == device && stat.st_ino == inode && OsConstants.S_ISREG(stat.st_mode)) {
+                check(target.delete())
+                dirs.add(checkNotNull(target.parentFile))
             }
         }
         for (dir in dirs) sync(dir)
