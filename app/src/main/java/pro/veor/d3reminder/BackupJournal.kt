@@ -134,7 +134,13 @@ internal class BackupJournal(private val c: Context, val work: File) {
         }
         val dirs = mutableSetOf<File>()
         for ((target, device, inode) in links.asReversed()) {
-            if (Files.notExists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+            if (Files.notExists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                // A previous rollback may have unlinked the file and failed on
+                // directory fsync. Make that deletion durable before forgetting it.
+                val parent = checkNotNull(target.parentFile)
+                if (!Files.notExists(parent.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) dirs.add(parent)
+                continue
+            }
             val stat = Os.lstat(target.path)
             if (stat.st_dev == device && stat.st_ino == inode && OsConstants.S_ISREG(stat.st_mode)) {
                 check(target.delete())
